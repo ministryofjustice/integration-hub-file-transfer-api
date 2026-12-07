@@ -19,9 +19,9 @@ This guide explains how to upload a file, handle failures, and confirm that it i
 
 | Resource | Link |
 | --- | --- |
-| Development API base URL | `https://5yc80qz674.execute-api.eu-west-2.amazonaws.com` |
-| Development Swagger UI | [Interactive API documentation](https://5yc80qz674.execute-api.eu-west-2.amazonaws.com/docs) |
-| Development OpenAPI download | [openapi.yaml](https://5yc80qz674.execute-api.eu-west-2.amazonaws.com/openapi.yaml) |
+| Development API base URL | `https://api.development.file-transfer.service.justice.gov.uk` |
+| Development Swagger UI | [Interactive API documentation](https://api.development.file-transfer.service.justice.gov.uk/docs) |
+| Development OpenAPI download | [openapi.yaml](https://api.development.file-transfer.service.justice.gov.uk/openapi.yaml) |
 | Version-controlled contract | [Repository OpenAPI definition](../openapi.yaml) |
 | Deployment and credential administration | [Repository README](../README.md) |
 
@@ -154,7 +154,7 @@ printf 'Hello\n' > /tmp/sample.txt
 curl --fail-with-body --header "Authorization: Bearer ${ENTRA_ACCESS_TOKEN}" \
   --header 'Content-Type: application/json' \
   --data '{"clientId":"products-poc","fileName":"sample.txt","contentType":"text/plain","sizeBytes":6,"requestedExpirySeconds":900}' \
-  'https://5yc80qz674.execute-api.eu-west-2.amazonaws.com/transfer-tickets' \
+  'https://api.development.file-transfer.service.justice.gov.uk/transfer-tickets' \
   --output /tmp/upload-ticket.json
 ```
 

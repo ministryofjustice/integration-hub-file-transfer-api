@@ -83,7 +83,7 @@ def acquire_token():
 
 
 def main():
-    endpoint = 'https://5yc80qz674.execute-api.eu-west-2.amazonaws.com'
+    endpoint = 'https://api.development.file-transfer.service.justice.gov.uk'
     token = acquire_token()
     headers = {'Content-Type': 'application/json'}
     if os.environ.get('UPLOAD_ONLY', 'false') != 'true':

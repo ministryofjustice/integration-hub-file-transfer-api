@@ -19,7 +19,7 @@ Documentation-page Basic authentication is separate and remains in place.
 
 Read the [complete API guide](docs/api-guide.md) for flow diagrams, every upload operation, request and response examples, HTTP codes, Bruno setup, and failure recovery.
 
-- [Development Swagger UI](https://5yc80qz674.execute-api.eu-west-2.amazonaws.com/docs) (dedicated documentation credentials required)
+- [Development Swagger UI](https://api.development.file-transfer.service.justice.gov.uk/docs) (dedicated documentation credentials required)
 - [OpenAPI source](openapi.yaml)
 
 ## What it does
