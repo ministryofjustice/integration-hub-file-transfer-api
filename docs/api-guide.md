@@ -615,7 +615,7 @@ authentication and are due for cleanup.
 
 ## What MFT depends on
 
-The API and MFT deploy separately. Three details connect an upload to its
+The API and MFT deploy separately. Four details connect an upload to its
 delivery:
 
 - **File identity.** MFT tracks the exact object version uploaded to the incoming
@@ -631,6 +631,10 @@ delivery:
   identity `products-poc` and prefix `/uploads/` in
   `modules/file-dispatch-configuration/locals-<environment>.tf`. This entry is
   what delivers or notifies after a clean scan.
+- **Unfinished uploads.** MFT's incoming bucket removes the parts of multipart
+  uploads left unfinished for 1 day. The API's session lasts 7 days, so after
+  day 1 completion returns `404` `NoSuchUpload`. The user guide tells consumers
+  to finish within a day.
 
 ## HTTP responses and errors
 
