@@ -5,8 +5,11 @@ The environment file contains the API address and Entra application IDs. Keep yo
 client secret in Bruno's secret environment variable `entra_client_secret`, not in
 this file or a request. Use the secret **value**, not its ID.
 
-The development application is already registered. Add its client secret once in
-Bruno, then use the token request whenever you need a fresh access token.
+The development application is already registered. Before your first request,
+open the **development** environment, add a variable named `entra_client_secret`,
+paste the secret's **Value** from the team's vault, and tick **Secret**.
+Bruno keeps secret values on your machine, and only the variable name is saved in
+the file. Then use the token request whenever you need a fresh access token.
 
 ## 1. Get a token
 
@@ -57,6 +60,9 @@ The helper below splits your local file and creates a folder of Bruno requests.
 You can run each part yourself, or run that folder to send all parts in order.
 It doesn't call AWS or need a token. Allow enough free disk space for another copy
 of the file; the 6 GiB sample needs roughly 6 GiB for its chunks.
+
+Create a disposable 6 GiB test file in the repository root first:
+`mkfile -n 6g sample_6gb.dat` on macOS, or `truncate -s 6G sample_6gb.dat` on Linux.
 
 1. Get an Entra token, then run **Create Multipart Upload**. The sample body now
    matches `sample_6gb.dat`: 6,442,450,944 bytes and `application/octet-stream`.

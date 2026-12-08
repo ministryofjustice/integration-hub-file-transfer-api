@@ -80,8 +80,9 @@ mapped to a different test customer. The runner first checks that this applicati
 can reach the API, then expects 403 when it tries to presign, complete or abort the
 products-poc session. An unmapped application isn't a substitute for this test.
 
-The script uploads the source once, plus two extra first-part uploads for retry and
-abort checks. It streams from disk and requests new part URLs as needed. GitHub can
+The script uploads the whole file once. It also sends extra copies of the first
+part: an interrupted and a repeated upload for the retry check, one for the abort
+check and, with `--check-expiry`, one for the renewed-URL check. It streams from disk and requests new part URLs as needed. GitHub can
 also obtain a fresh API token during a long run. Local runs need a current token.
 If completion times out, inspect the reported ticket before restarting; the file
 may already have completed.
