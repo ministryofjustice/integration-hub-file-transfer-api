@@ -115,7 +115,10 @@ this order:
    access to the incoming bucket.
 3. Apply the API component (`integration-hub-api/file-transfer-api`).
 4. Create the GitHub environment for deployment, restricted to `main`.
-5. Run `deploy-development` to replace the placeholder Lambda code.
+5. Add a deployment workflow for the new environment.
+   `deploy-development` targets the development environment and AWS account
+   only. Copy it and change the GitHub environment, account ID and deploy role,
+   then run it to replace the placeholder Lambda code.
 6. Set up the Entra registrations and client mappings, as described in
    [Entra authentication](docs/oauth2.md).
 7. Set the documentation password.
