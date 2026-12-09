@@ -13,7 +13,7 @@ from pathlib import Path
 TENANT = '0bb413d7-160d-4839-868a-f3d46537f6af'
 CONSUMER = '0ded1120-7c5c-46ab-b0bb-1811a107f191'
 SCOPE = f'api://{TENANT}/integration-hub-file-transfer-api/.default'
-API = 'https://5yc80qz674.execute-api.eu-west-2.amazonaws.com'
+API = 'https://api.development.file-transfer.service.justice.gov.uk'
 BUCKET_HOST = 'integration-hub-file-transfer-development-incoming.s3.eu-west-2.amazonaws.com'
 
 

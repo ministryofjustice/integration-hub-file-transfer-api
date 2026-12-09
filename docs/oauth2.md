@@ -1,163 +1,156 @@
-# Entra application authentication
+# Entra authentication
 
-Upload operations use Entra application tokens. Documentation routes keep their
-separate authentication. The API repository deploys application changes to
-development when they are merged into `main`.
+This page explains how the upload API authenticates callers, where the
+configuration lives and how to test it. Consumer-facing guidance on getting a token is in the [File Transfer API user guide](https://user-guide.integration-hub.service.justice.gov.uk/file-transfer-service/user-guide/uploading-files-with-the-file-transfer-api.html).
 
-## Registration checklist for the Entra owner
+The upload routes accept only Entra ID application tokens, obtained with the OAuth2 client-credentials flow. The documentation routes (`/docs` and `/openapi.yaml`) use separate Basic authentication and are not covered here.
 
-1. Register a single-tenant file-transfer API and a separate `products-poc` consumer.
-2. Configure the API to receive v2 access tokens (`requestedAccessTokenVersion: 2`).
-3. Add the optional **access-token** claim `idtyp` so application tokens contain `app`.
-4. Expose the app role `FileTransfer.Upload` with `allowedMemberTypes: ["Application"]`.
-   Require assignment, grant the role to the consumer and provide admin consent.
-5. Provide the tenant UUID, API application UUID (v2 `aud`), API Application ID URI,
-   and consumer application UUID (`azp`). Do not send credentials in tickets or chat.
-6. Choose an approved consumer credential. Prefer a certificate or workload federation
-   where supported; any client secret must be stored securely, rotated and expire.
+## How a request is authenticated
 
-No browser callback or user sign-in is needed for this machine-to-machine flow.
-Do not use the Microsoft Graph audience, a common/multi-tenant issuer, or a user token.
-
-## Configuration and trust boundary
-
-The infrastructure component configures the single-tenant issuer and API audience on
-all four API Gateway JWT routes. It passes the approved tenant, API audience and
-application-to-client mapping to the upload Lambda. The first consumer mapping is
-`<products-poc application UUID>: ["products-poc"]`; wildcard grants are rejected.
-
-API Gateway validates the JWT cryptographically. The handler never decodes a token
-from a caller-supplied header or accepts the old Lambda-authorizer context. It trusts
-only Gateway's `requestContext.authorizer.jwt.claims`, then checks `iss`, `tid`, `aud`,
-`ver=2.0`, `idtyp=app`, absence of `scp`, exact `FileTransfer.Upload` role and mapped `azp`.
-IAM permission to invoke the Lambda directly is consequently privileged and must stay
-restricted. No function URL should be exposed.
-
-Entra client-credentials tokens use application `roles`, not delegated `scp` scopes.
-API Gateway route scopes are therefore not configured; the handler enforces the role.
-API and consumer registrations must be different to keep ID-token and API audiences distinct.
-
-## Obtain and use a token
-
-Send a form-encoded POST to:
-
-```text
-https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token
+```mermaid
+sequenceDiagram
+    participant C as Consumer application
+    participant E as Entra ID
+    participant G as API Gateway
+    participant L as Upload Lambda
+    C->>E: client ID + credential, scope=<API URI>/.default
+    E-->>C: v2 access token
+    C->>G: request with Authorization: Bearer <token>
+    G->>G: JWT authorizer checks signature, issuer, audience, expiry
+    G->>L: request + validated claims
+    L->>L: checks claims, role and application-to-clientId mapping
 ```
 
-For local Bruno testing, use the client secret configured on the development consumer.
-Tokens are requested directly from Entra; IDAM does not issue each token. The form fields are:
+**First, API Gateway checks the token.** Its JWT authorizer verifies the
+signature, issuer, audience and expiry. If the token is missing, invalid or
+expired, API Gateway returns `401`. The request never reaches the upload handler.
 
-```text
-grant_type=client_credentials
-client_id=<consumer-application-id>
-client_secret=<securely-provided-secret>
-scope=<API-Application-ID-URI>/.default
+**Then, the upload handler checks what the application can do.** The handler's
+[`_authorizer_context`](../lambda/request-upload-ticket/lambda_function.py)
+reads the token claims from `requestContext.authorizer.jwt.claims`:
+
+| What the handler checks | What it expects |
+| --- | --- |
+| Who issued the token? | `iss` is `https://login.microsoftonline.com/<ENTRA_TENANT_ID>/v2.0` and `tid` matches `ENTRA_TENANT_ID`. |
+| Is the token for this API? | `aud` matches `ENTRA_API_AUDIENCE` and the token version (`ver`) is `2.0`. |
+| Is the application acting on its own behalf? | `idtyp` is `app` and there is no `scp` claim. Delegated user tokens aren't accepted. |
+| Can this application upload files? | `roles` includes `FileTransfer.Upload` and the application's Entra ID (`azp`) is a key in `ENTRA_APPLICATION_CLIENTS`. |
+
+If any check fails, the handler returns `403` before routing the request.
+Each operation then checks the transfer `clientId` from the request or multipart
+session. If it isn't on the application's list, the operation also returns `403`.
+
+The handler trusts the claims API Gateway passes to it; it doesn't decode the
+request header itself. Keep Lambda invoke permissions restricted and don't add
+a function URL. Direct calls wouldn't go through API Gateway's token checks.
+
+## Entra registrations
+
+IDAM manages two single-tenant app registrations in the DEVL internal tenant.
+Make changes in
+[`staff-identity-idam-entra-infra`](https://github.com/ministryofjustice/staff-identity-idam-entra-infra/tree/main/terraform/envs/devl/justice-digital-integration-hub).
+Don't edit the registrations in the Entra portal.
+
+| Registration | Role | Client ID |
+| --- | --- | --- |
+| Integration Hub File Transfer API - Development | The API. Defines the `FileTransfer.Upload` application role. Its client ID is the token audience | `e42002c9-c785-4d89-ba44-a280596f6fbd` |
+| Integration Hub Products POC Consumer - Development | Test consumer, assigned `FileTransfer.Upload`. Has a GitHub Actions federated credential for the smoke test | `0ded1120-7c5c-46ab-b0bb-1811a107f191` |
+
+Keep these settings on the API registration so applications can get tokens
+that the API accepts:
+
+| Setting | Why the API depends on it |
+| --- | --- |
+| Single-tenant | Only DEVL applications can get tokens; the handler checks `iss` and `tid` |
+| v2 access tokens (`requestedAccessTokenVersion: 2`) | The authorizer issuer and the `ver` check expect v2 |
+| Optional `idtyp` access-token claim | The handler requires `idtyp` = `app` |
+| `FileTransfer.Upload` role, for applications only, with assignment required | Only assigned applications can get a token; the handler checks `roles` |
+| Application ID URI `api://<tenant-id>/integration-hub-file-transfer-api` | Consumers request `<URI>/.default` as their scope |
+
+To give a new consumer the upload role, add an `azuread_app_role_assignment`
+to `permissions.tf` in the IDAM repository. Then map the application to the
+transfer `clientId` values it can use, as shown below.
+
+## API configuration
+
+Each environment has an `entra` section in the API component's
+[`application_variables.json`](https://github.com/ministryofjustice/modernisation-platform-environments/blob/main/terraform/environments/integration-hub-api/file-transfer-api/application_variables.json):
+
+```json
+"entra": {
+  "tenant_id": "0bb413d7-160d-4839-868a-f3d46537f6af",
+  "api_audience": "e42002c9-c785-4d89-ba44-a280596f6fbd",
+  "application_clients": {
+    "0ded1120-7c5c-46ab-b0bb-1811a107f191": ["products-poc"]
+  }
+}
 ```
 
-Use the configured API URI. The development scope is
-`api://0bb413d7-160d-4839-868a-f3d46537f6af/integration-hub-file-transfer-api/.default`.
-The response contains `access_token`, `token_type` and `expires_in`. Cache the token
-until shortly before expiry, then acquire another. Client credentials does not use a
-refresh token. Never log token responses or put secrets into a committed collection.
+| Value | Used by |
+| --- | --- |
+| `tenant_id` | JWT authorizer issuer, and the `ENTRA_TENANT_ID` Lambda variable |
+| `api_audience` | JWT authorizer audience, and `ENTRA_API_AUDIENCE` |
+| `application_clients` | `ENTRA_APPLICATION_CLIENTS`: consumer application ID to the `clientId` values it may use |
 
-In Bruno use OAuth2 Client Credentials with those values, or acquire the token using
-your approved client and set the secret variable `entra_access_token`. The checked-in
-upload requests use that variable. S3 requests stay No Auth with the returned headers.
-Swagger's Authorize accepts the access token itself; it does not acquire tokens.
+In this example, the test consumer can upload only for `products-poc`. Its
+Entra application ID identifies the caller; `products-poc` is the transfer
+`clientId` it can use.
 
-Missing/invalid/expired JWTs receive Gateway 401; authenticated applications without
-permission receive 403. On 401 refresh once if expiry is the cause. Do not keep refreshing
-on 403: check consent, application role and the API's application-to-client mapping.
-Removing a mapping prevents handler access on subsequent requests. Tokens already issued
-can otherwise remain valid until expiry; disabling the consumer alone is not immediate
-revocation of every cached token.
+Terraform checks in `entra.tf` stop a deployment if the IDs are missing
+or not GUIDs, if a mapping uses a wildcard, or if a mapped `clientId` isn't
+configured in `transfer_clients`.
 
-## Deployment order
+Once you deploy a mapping change, it applies to the next request. Removing an
+application from Entra is different: tokens it already holds stay valid until
+they expire, usually after about an hour.
 
-1. Review both PRs and complete real per-environment Entra configuration. Terraform
-   preconditions block deployment without valid IDs and explicit client mappings.
-2. Schedule a development cutover. There are no Basic-auth consumers to migrate.
-3. Deploy the new app first. Its legacy authorizer denies everything and the upload
-   handler rejects old authorizer context. This creates a deliberate deny-all interval.
-4. Apply the matching infrastructure: JWT authorizer/routes and handler environment.
-   Terraform also replaces the old authorizer with a deny-only bootstrap and removes
-   its credential-read and Gateway-invoke permissions. Stored legacy auth resources
-   remain for separately reviewed cleanup; there is no authentication fallback.
-5. Run acceptance tests below, then update consumers and approve promotion.
+## Getting a token for testing
 
-Do not deploy the old application against the new routes. A rollback must be coordinated;
-prefer a deny-all outage over unintentionally restoring obsolete authentication.
-Documentation routes retain their dedicated Basic authentication, independent of uploads.
+For local testing, use the development test consumer with the settings below.
+You'll find its client secret in the team's vault. Ask a team member if you
+need access.
 
-## Automated and live acceptance
+| Setting | Development value |
+| --- | --- |
+| Token endpoint | `https://login.microsoftonline.com/0bb413d7-160d-4839-868a-f3d46537f6af/oauth2/v2.0/token` |
+| Client ID | `0ded1120-7c5c-46ab-b0bb-1811a107f191` |
+| Scope | `api://0bb413d7-160d-4839-868a-f3d46537f6af/integration-hub-file-transfer-api/.default` |
 
-Unit tests exercise role/tenant/audience/app-type checks, reject legacy context and
-credentials, verify unmapped and cross-client denial and preserve upload behaviour.
-They do **not** claim to verify AWS's JWT signature validation.
+Send a POST request to the token endpoint. Put `grant_type=client_credentials`,
+`client_id`, `client_secret` and `scope` in the form-encoded request body, not
+in the URL. The [File Transfer API user guide](https://user-guide.integration-hub.service.justice.gov.uk/file-transfer-service/user-guide/uploading-files-with-the-file-transfer-api.html)
+has curl and Postman examples and explains common Entra errors.
 
-Run `python3 scripts/smoke-oauth2.py` against development with tokens from the approved
-registration (see the script's environment requirements). It tests each operation's
-authentication boundary without creating an upload: authorised create with an empty
-payload returns 400, and authorised follow-up against a random unknown ticket returns
-404. Invalid credentials must be rejected before handler validation.
+## Troubleshooting a 401 or 403
 
-For complete acceptance additionally test real single and multipart uploads, verify
-payload checksums after collection, prove KMS encryption and HTTPS-only bucket access,
-and check clean-file scanning/routing. Record time, revision, environment, request IDs,
-expected/actual HTTP codes and pass/fail; never retain raw tokens. Test wrong-tenant,
-wrong-audience, expired, tampered, delegated-user, missing-role and unmapped-app tokens.
-A deliberately tampered signature is not a substitute for all these fixtures.
+| Response | Where it came from | Check |
+| --- | --- | --- |
+| `401` | API Gateway authorizer | Check that you sent `Authorization: Bearer <token>`. Make sure the token hasn't expired and that its tenant and audience match the API. |
+| `403` "Application is not authorised for file transfer" | Handler claim checks | Compare the token claims with the checks above, especially `idtyp`, `roles` and `azp`. Check that the application has a mapping. |
+| `403` "Not authorised to access clientId" | Handler mapping check | Look up the application in `application_clients`. Does its list include the transfer `clientId` for this request? |
+| `403` "Client is disabled" | Client record | Check the client's `enabled` setting in `transfer_clients`. |
 
-Before production release, verify connectivity, payload integrity and encryption,
-exercise the operational alerts, and get the security and infrastructure leads'
-sign-off on the smoke-test results. See the consumer guide for the remaining upload and validation limitations.
+If you need to inspect a test token, decode it locally. Never paste a real token
+into a website.
+
+## Testing authentication
+
+* **Unit tests** in [`test_lambda_function.py`](../lambda/request-upload-ticket/test_lambda_function.py)
+  cover the tenant, audience, application-type, role and mapping checks. They
+  don't test API Gateway's signature validation.
+* **GitHub:** open the **Actions** tab and run **Test Entra development
+  authentication** from `main`. The workflow uses the consumer's federated
+  credential, so you don't need a client secret. It checks that the API rejects
+  missing and invalid tokens, then uploads a small file. Set `upload_only` to
+  `true` if you just want to test the upload.
+* **Locally:** set `ENTRA_ACCESS_TOKEN` and run
+  `python3 scripts/acceptance-security.py`. Cases that need extra test tokens
+  (expired, wrong tenant, missing role and so on) are reported as incomplete.
+  See [development acceptance](development-acceptance.md).
+* **By hand:** see the [Bruno guide](../mft-upload-test/README.md).
 
 ## References
 
-- [Microsoft client credentials](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow)
-- [Microsoft access-token claims](https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference)
-- [API Gateway JWT validation](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-jwt-authorizer.html)
-
-## GitHub automated development smoke test
-
-The manual **Test Entra development authentication** workflow runs only from `main`
-in the `file-transfer-api-entra-development` GitHub environment. That environment
-allows only `main`, with administrator bypass disabled. Development smoke tests
-do not require a separate environment reviewer approval. It is deliberately unavailable to PR branches.
-
-The development consumer trusts issuer `https://token.actions.githubusercontent.com`,
-audience `api://AzureADTokenExchange`, and subject
-`repo:ministryofjustice/integration-hub-file-transfer-api:environment:file-transfer-api-entra-development`.
-Branch restriction is enforced by GitHub, not by the environment-based subject.
-
-After IDAM applies the trust, set environment variables `ENTRA_TENANT_ID`,
-`ENTRA_API_CLIENT_ID` and `ENTRA_CONSUMER_CLIENT_ID` from the registration outputs.
-These are identifiers, not secrets. Deploy the matching OAuth2 API configuration
-and consumer mapping before running the workflow; the existing Basic-auth deployment
-will not pass. No client secret or Azure subscription login is required.
-
-The test exchanges GitHub's identity token directly with Entra, checks rejection of
-missing/Basic/invalid tokens, checks authenticated request validation, then creates a
-`products-poc` upload ticket and uploads a harmless text file. This can trigger the
-normal scan and Slack notification flow. It does not check scan completion, download,
-multipart transfer or all negative-token fixtures; retain the full acceptance suite
-above. Tokens, assertions and presigned URLs are not logged or saved as artifacts.
-
-
-The development API uses the tenant-qualified Application ID URI
-`api://0bb413d7-160d-4839-868a-f3d46537f6af/integration-hub-file-transfer-api`.
-The GitHub smoke test derives this from `ENTRA_TENANT_ID` and requests that URI
-with `/.default`. This must be deployed through IDAM PR #968 before the updated
-test runs. The API Gateway JWT audience and `ENTRA_API_CLIENT_ID` remain the API
-application client ID; do not change them to the URI. Manual clients should use
-the IDAM `token_scope` output rather than constructing it from the API client ID.
-
-For a JWT upload demonstration, run the manual workflow with `upload_only=true`.
-It obtains a fresh token, creates a products-poc upload ticket and sends the sample
-file to S3, without negative authentication checks. The default remains the full
-smoke test. Both modes use the same main-only development identity.
-
-For the local request sequence and troubleshooting, see the [Bruno guide](../mft-upload-test/README.md).
-
-For the deployed security and multipart failure checks, see [development acceptance](development-acceptance.md).
+* [Microsoft client credentials flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow)
+* [Microsoft access token claims](https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference)
+* [API Gateway JWT authorizers](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-jwt-authorizer.html)

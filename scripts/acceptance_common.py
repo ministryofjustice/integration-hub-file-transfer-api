@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-API = 'https://5yc80qz674.execute-api.eu-west-2.amazonaws.com'
+API = 'https://api.development.file-transfer.service.justice.gov.uk'
 S3_HOST = 'integration-hub-file-transfer-development-incoming.s3.eu-west-2.amazonaws.com'
 
 
