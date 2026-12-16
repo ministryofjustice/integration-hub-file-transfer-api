@@ -20,9 +20,10 @@ jobs:
 
       - name: Run Unit Tests
         run: |
+          python -m pip install --require-hashes -r lambda/request-docs/requirements.txt
           python -m unittest discover -s lambda/request-upload-ticket -p 'test_lambda_function.py'
           python -m unittest discover -s lambda/request-authorizer -p 'test_lambda_function.py'
-          python -m unittest discover -s lambda/request-docs -p 'test_lambda_function.py'
+          python -m unittest discover -s lambda/request-docs
           python -m unittest discover -s scripts -p 'test_smoke_github_entra.py'
           python -m unittest discover -s scripts -p 'test_acceptance.py'
           python -m unittest discover -s scripts -p 'test_multipart_helpers.py'

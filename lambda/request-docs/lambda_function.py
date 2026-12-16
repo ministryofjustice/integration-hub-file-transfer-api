@@ -1,12 +1,10 @@
-import base64
-import binascii
-import hmac
 import json
 import logging
-import os
 from pathlib import Path
 
 import boto3
+
+from entra_auth import authenticate
 
 
 def _resolve_openapi_path():
@@ -22,7 +20,6 @@ def _resolve_openapi_path():
 
 OPENAPI_PATH = _resolve_openapi_path()
 SECRETS_MANAGER = boto3.client("secretsmanager")
-DOCS_BASIC_AUTH_SECRET_ID = os.environ["DOCS_BASIC_AUTH_SECRET_ID"]
 LOGGER = logging.getLogger()
 LOGGER.setLevel(logging.INFO)
 
@@ -37,72 +34,17 @@ def _log(level, message, **fields):
     LOGGER.log(getattr(logging, level, logging.INFO), json.dumps(payload, default=str))
 
 
-def _response(status_code, body, content_type, extra_headers=None):
+def _response(status_code, body, content_type):
     headers = {
         "cache-control": "no-store",
         "content-type": content_type,
         "x-content-type-options": "nosniff",
     }
-    headers.update(extra_headers or {})
     return {
         "statusCode": status_code,
         "headers": headers,
         "body": body,
     }
-
-
-def _unauthorized():
-    return _response(
-        401,
-        "Authentication required",
-        "text/plain; charset=utf-8",
-        {"www-authenticate": 'Basic realm="Integration Hub API Docs", charset="UTF-8"'},
-    )
-
-
-def _get_header(event, header_name):
-    headers = (event or {}).get("headers") or {}
-    for key, value in headers.items():
-        if key.lower() == header_name.lower():
-            return value
-    return None
-
-
-def _load_secret_json(secret_id):
-    try:
-        response = SECRETS_MANAGER.get_secret_value(SecretId=secret_id)
-        secret_string = response.get("SecretString") or ""
-        return json.loads(secret_string) if secret_string else {}
-    except Exception:
-        return {}
-
-
-def _is_authorized(event):
-    authorization = _get_header(event, "authorization")
-    if not authorization:
-        return False
-
-    try:
-        scheme, token = authorization.split(" ", 1)
-    except ValueError:
-        return False
-
-    if scheme.lower() != "basic":
-        return False
-
-    try:
-        username, password = base64.b64decode(token.strip()).decode("utf-8").split(":", 1)
-    except (ValueError, UnicodeDecodeError, binascii.Error):
-        return False
-
-    secret = _load_secret_json(DOCS_BASIC_AUTH_SECRET_ID)
-    expected_username = str(secret.get("username", ""))
-    expected_password = str(secret.get("password", ""))
-
-    if not expected_username or not expected_password or expected_password == "replace-me":
-        return False
-
-    return hmac.compare_digest(username, expected_username) and hmac.compare_digest(password, expected_password)
 
 
 def _swagger_html(spec_url):
@@ -254,17 +196,13 @@ def _swagger_html(spec_url):
           <h1>Integration Hub Managed File Transfer API</h1>
           <p>
             Interactive Swagger UI for the single-upload and multipart upload contract.
-            Access to this page is protected by dedicated HTTP Basic auth, while API
-            operations inside the UI continue to use the API's Entra OAuth2 Bearer scheme.
+            Signing in to read this page does not grant upload permissions. API operations
+            inside the UI use the API's Entra OAuth2 Bearer scheme.
           </p>
           <div class="hero-meta">
             <div class="meta-card">
               <strong>Authentication</strong>
               <span>Use the Authorize button with an Entra application access token before trying requests.</span>
-            </div>
-            <div class="meta-card">
-              <strong>Sharing Pattern</strong>
-              <span>Host the docs on the same API domain and restrict visibility with basic auth or SSO.</span>
             </div>
             <div class="meta-card">
               <strong>Contract Source</strong>
@@ -304,9 +242,12 @@ def lambda_handler(event, _context):
     path = (event or {}).get("rawPath") or "/docs"
     request_id = (event or {}).get("requestContext", {}).get("requestId")
 
-    if not _is_authorized(event):
-        _log("WARNING", "Docs request denied", requestId=request_id, rawPath=path)
-        return _unauthorized()
+    if path not in ("/docs", "/docs/", "/openapi.yaml"):
+        _log("WARNING", "Docs request returned not found", requestId=request_id, rawPath=path)
+        return _response(404, "Not found", "text/plain; charset=utf-8")
+    auth_response = authenticate(event, path, SECRETS_MANAGER)
+    if auth_response is not None:
+        return auth_response
 
     _log("INFO", "Docs request received", requestId=request_id, rawPath=path)
     if path in ("/docs", "/docs/"):
@@ -314,14 +255,10 @@ def lambda_handler(event, _context):
         _log("INFO", "Docs request handled", requestId=request_id, rawPath=path, statusCode=response["statusCode"])
         return response
 
-    if path == "/openapi.yaml":
-        try:
-            response = _response(200, OPENAPI_PATH.read_text(encoding="utf-8"), "application/yaml; charset=utf-8")
-            _log("INFO", "Docs request handled", requestId=request_id, rawPath=path, statusCode=response["statusCode"])
-            return response
-        except FileNotFoundError:
-            _log("ERROR", "OpenAPI document not available", requestId=request_id, rawPath=path)
-            return _response(500, "OpenAPI document not available", "text/plain; charset=utf-8")
-
-    _log("WARNING", "Docs request returned not found", requestId=request_id, rawPath=path)
-    return _response(404, "Not found", "text/plain; charset=utf-8")
+    try:
+        response = _response(200, OPENAPI_PATH.read_text(encoding="utf-8"), "application/yaml; charset=utf-8")
+    except FileNotFoundError:
+        _log("ERROR", "OpenAPI document not available", requestId=request_id, rawPath=path)
+        return _response(500, "OpenAPI document not available", "text/plain; charset=utf-8")
+    _log("INFO", "Docs request handled", requestId=request_id, rawPath=path, statusCode=response["statusCode"])
+    return response
