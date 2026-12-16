@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <title>File Transfer API reference - Ministry of Justice Integration Hub</title>
+  <link rel="icon" type="image/png" sizes="40x40" href="https://cdn.jsdelivr.net/npm/@ministryofjustice/frontend@13.0.1/moj/assets/images/moj-logotype-crest-2024.png">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/govuk-frontend@6.6.0/dist/govuk/govuk-frontend.min.css"
+        integrity="sha384-wDHxFbRW8Z72RQpsV+P8QWJ7Mg/NJuLraHNMtrAMW5RZIBumyXxS11Vf9/HHxp5C" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@ministryofjustice/frontend@13.0.1/moj/moj-frontend.min.css"
+        integrity="sha384-o6cSDM9GOUD7KhNGNpsGr65Tqz/ZJeUHFMXsNYH61HnwVxOpkGIpMKd17AUSlcnV" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
+  <style>
+    body { margin: 0; background: white; }
+    .govuk-heading-xl, .govuk-body, .govuk-link, .govuk-footer, .govuk-footer__link, .govuk-skip-link,
+    .moj-header__organisation-name, .moj-header__service-name.moj-header__link { font-family: Arial, sans-serif; }
+    .intro { max-width: 65ch; }
+    .govuk-footer { border-top-color: #0b0c0c; }
+    @media (max-width: 40em) {
+      .swagger-ui .wrapper { padding-inline: 0; }
+      .swagger-ui .opblock .opblock-summary-path { min-width: 0; overflow-wrap: anywhere; }
+      .swagger-ui .opblock .opblock-summary-control { min-width: 0; flex-wrap: wrap; }
+      .swagger-ui .opblock-body { overflow-x: auto; }
+    }
+  </style>
+</head>
+<body>
+  <a class="govuk-skip-link" href="#main-content">Skip to main content</a>
+  <header class="moj-header">
+    <div class="moj-header__container">
+      <div class="moj-header__identity">
+        <img class="moj-header__logo" width="40" height="40" alt=""
+             src="https://cdn.jsdelivr.net/npm/@ministryofjustice/frontend@13.0.1/moj/assets/images/moj-logotype-crest-2024.png">
+        <span class="moj-header__organisation-name">Ministry of Justice</span>
+        <a class="moj-header__service-name moj-header__link" href="https://user-guide.integration-hub.service.justice.gov.uk/">Integration Hub</a>
+      </div>
+    </div>
+  </header>
+  <main class="govuk-width-container govuk-main-wrapper" id="main-content" tabindex="-1">
+    <h1 class="govuk-heading-xl">File Transfer API reference</h1>
+    <p class="govuk-body intro">You can try the API from this page. For a walkthrough, read the <a class="govuk-link" href="https://user-guide.integration-hub.service.justice.gov.uk/file-transfer-service/user-guide/sending-files-with-the-file-transfer-api">File Transfer API user guide</a>.</p>
+    <p class="govuk-body intro">Select <strong>Authorize</strong> and enter your application's access token. Open the request you want to try and fill in the details. Selecting <strong>Execute</strong> sends a real request to the API.</p>
+    <noscript><p class="govuk-body">Turn on JavaScript to try the API from this page.</p></noscript>
+    <div id="swagger-ui"></div>
+  </main>
+  <footer class="govuk-footer">
+    <div class="govuk-width-container"><a class="govuk-footer__link" href="https://user-guide.integration-hub.service.justice.gov.uk/file-transfer-service/user-guide/sending-files-with-the-file-transfer-api">File Transfer API user guide</a></div>
+  </footer>
+  <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-standalone-preset.js"></script>
+  <script>
+    document.querySelector(".govuk-skip-link").addEventListener("click", event => {
+      // Move keyboard focus without changing Swagger's operation deep link.
+      event.preventDefault();
+      document.getElementById("main-content").focus();
+    });
+    window.ui = SwaggerUIBundle({
+      url: "/openapi.yaml",
+      validatorUrl: null,
+      dom_id: "#swagger-ui",
+      deepLinking: true,
+      displayRequestDuration: true,
+      docExpansion: "list",
+      filter: true,
+      persistAuthorization: true,
+      tryItOutEnabled: true,
+      defaultModelsExpandDepth: 1,
+      presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
+      layout: "BaseLayout"
+    });
+  </script>
+</body>
+</html>

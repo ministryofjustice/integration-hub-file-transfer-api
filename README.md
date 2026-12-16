@@ -45,13 +45,30 @@ deploys the application code, and Terraform leaves it in place.
 | Path | Contents |
 | --- | --- |
 | `lambda/request-upload-ticket/` | The upload handler for all four upload routes |
-| `lambda/request-docs/` | Serves Swagger UI and `openapi.yaml` |
+| `lambda/request-docs/` | Serves the [Swagger page](lambda/request-docs/swagger.html) and `openapi.yaml` |
 | `lambda/request-authorizer/` | Retired authorizer, kept for safe deployment ordering. It denies every request |
 | `openapi.yaml` | API contract, bundled with the docs Lambda at deploy time |
 | `docs/` | Developer documentation |
 | `mft-upload-test/` | Bruno collection for manual testing |
 | `scripts/` | Smoke, acceptance and multipart test scripts, and their unit tests |
 | `.github/workflows/` | Unit tests, deployment, and development smoke and acceptance tests |
+
+## Preview Swagger locally
+
+From the repository root, serve just the page and the API specification:
+
+```bash
+preview_dir=$(mktemp -d)
+ln -s "$PWD/lambda/request-docs/swagger.html" "$preview_dir/index.html"
+ln -s "$PWD/openapi.yaml" "$preview_dir/openapi.yaml"
+python3 -m http.server 8000 --bind 127.0.0.1 --directory "$preview_dir"
+```
+
+Open [the local preview](http://127.0.0.1:8000/) and refresh after saving edits.
+Swagger UI loads its assets from a CDN. This preview does not run Entra sign-in
+or the upload API; no credentials are needed. Press `Ctrl+C` to stop the server.
+To clean up, run `rm "$preview_dir/index.html" "$preview_dir/openapi.yaml" && rmdir "$preview_dir"`
+in the same terminal. This removes the preview links, not the source files.
 
 ## Run the tests
 

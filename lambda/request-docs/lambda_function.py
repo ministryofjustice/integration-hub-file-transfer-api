@@ -19,6 +19,7 @@ def _resolve_openapi_path():
 
 
 OPENAPI_PATH = _resolve_openapi_path()
+SWAGGER_PATH = Path(__file__).with_name("swagger.html")
 SECRETS_MANAGER = boto3.client("secretsmanager")
 LOGGER = logging.getLogger()
 LOGGER.setLevel(logging.INFO)
@@ -47,197 +48,6 @@ def _response(status_code, body, content_type):
     }
 
 
-def _swagger_html(spec_url):
-    return f"""<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Integration Hub API Contract</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css" />
-    <style>
-      :root {{
-        color-scheme: light;
-        --page-bg: linear-gradient(135deg, #f6f9fc 0%, #eef4f8 42%, #dde8f4 100%);
-        --panel-bg: rgba(255, 255, 255, 0.92);
-        --panel-border: rgba(22, 56, 89, 0.14);
-        --ink: #15324d;
-        --ink-soft: #49657d;
-        --accent: #0066cc;
-        --accent-soft: #dcecff;
-        --shadow: 0 24px 60px rgba(17, 39, 60, 0.12);
-      }}
-
-      body {{
-        margin: 0;
-        font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
-        background: var(--page-bg);
-        color: var(--ink);
-      }}
-
-      .page-shell {{
-        min-height: 100vh;
-        padding: 32px 20px 40px;
-      }}
-
-      .hero {{
-        max-width: 1180px;
-        margin: 0 auto 24px;
-        background: var(--panel-bg);
-        border: 1px solid var(--panel-border);
-        border-radius: 24px;
-        box-shadow: var(--shadow);
-        overflow: hidden;
-      }}
-
-      .hero-inner {{
-        padding: 28px 28px 22px;
-        background:
-          radial-gradient(circle at top right, rgba(0, 102, 204, 0.15), transparent 32%),
-          linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(250, 252, 255, 0.92));
-      }}
-
-      .eyebrow {{
-        display: inline-block;
-        padding: 6px 10px;
-        border-radius: 999px;
-        background: var(--accent-soft);
-        color: var(--accent);
-        font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-      }}
-
-      h1 {{
-        margin: 14px 0 10px;
-        font-size: clamp(2rem, 5vw, 3.25rem);
-        line-height: 1;
-      }}
-
-      .hero p {{
-        margin: 0;
-        max-width: 760px;
-        color: var(--ink-soft);
-        font-size: 1rem;
-        line-height: 1.65;
-      }}
-
-      .hero-meta {{
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-        gap: 12px;
-        margin-top: 22px;
-      }}
-
-      .meta-card {{
-        padding: 16px 18px;
-        border-radius: 18px;
-        background: rgba(255, 255, 255, 0.82);
-        border: 1px solid rgba(22, 56, 89, 0.1);
-      }}
-
-      .meta-card strong {{
-        display: block;
-        margin-bottom: 6px;
-        font-size: 0.95rem;
-      }}
-
-      .meta-card span {{
-        color: var(--ink-soft);
-        font-size: 0.95rem;
-        line-height: 1.5;
-      }}
-
-      #swagger-ui {{
-        max-width: 1180px;
-        margin: 0 auto;
-        background: rgba(255, 255, 255, 0.96);
-        border: 1px solid var(--panel-border);
-        border-radius: 24px;
-        box-shadow: var(--shadow);
-        overflow: hidden;
-      }}
-
-      .swagger-ui .topbar {{
-        display: none;
-      }}
-
-      .swagger-ui .information-container {{
-        padding-bottom: 0;
-      }}
-
-      .swagger-ui .scheme-container {{
-        box-shadow: none;
-        border-top: 1px solid rgba(22, 56, 89, 0.08);
-        border-bottom: 1px solid rgba(22, 56, 89, 0.08);
-      }}
-
-      .swagger-ui .opblock-tag {{
-        border-bottom-color: rgba(22, 56, 89, 0.08);
-      }}
-
-      @media (max-width: 720px) {{
-        .page-shell {{
-          padding: 18px 12px 28px;
-        }}
-
-        .hero-inner {{
-          padding: 20px 18px 18px;
-        }}
-      }}
-    </style>
-  </head>
-  <body>
-    <div class="page-shell">
-      <section class="hero">
-        <div class="hero-inner">
-          <span class="eyebrow">API Contract</span>
-          <h1>Integration Hub Managed File Transfer API</h1>
-          <p>
-            Interactive Swagger UI for the single-upload and multipart upload contract.
-            Signing in to read this page does not grant upload permissions. API operations
-            inside the UI use the API's Entra OAuth2 Bearer scheme.
-          </p>
-          <div class="hero-meta">
-            <div class="meta-card">
-              <strong>Authentication</strong>
-              <span>Use the Authorize button with an Entra application access token before trying requests.</span>
-            </div>
-            <div class="meta-card">
-              <strong>Contract Source</strong>
-              <span>The UI loads the bundled OpenAPI definition from <code>{spec_url}</code>.</span>
-            </div>
-          </div>
-        </div>
-      </section>
-      <div id="swagger-ui"></div>
-    </div>
-    <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-standalone-preset.js"></script>
-    <script>
-      window.ui = SwaggerUIBundle({{
-        url: "{spec_url}",
-        dom_id: "#swagger-ui",
-        deepLinking: true,
-        displayRequestDuration: true,
-        docExpansion: "list",
-        filter: true,
-        persistAuthorization: true,
-        tryItOutEnabled: true,
-        defaultModelsExpandDepth: 1,
-        presets: [
-          SwaggerUIBundle.presets.apis,
-          SwaggerUIStandalonePreset
-        ],
-        layout: "BaseLayout"
-      }});
-    </script>
-  </body>
-</html>
-"""
-
-
 def lambda_handler(event, _context):
     path = (event or {}).get("rawPath") or "/docs"
     request_id = (event or {}).get("requestContext", {}).get("requestId")
@@ -250,15 +60,14 @@ def lambda_handler(event, _context):
         return auth_response
 
     _log("INFO", "Docs request received", requestId=request_id, rawPath=path)
-    if path in ("/docs", "/docs/"):
-        response = _response(200, _swagger_html("/openapi.yaml"), "text/html; charset=utf-8")
-        _log("INFO", "Docs request handled", requestId=request_id, rawPath=path, statusCode=response["statusCode"])
-        return response
-
+    if path == "/openapi.yaml":
+        asset, content_type, missing = OPENAPI_PATH, "application/yaml", "OpenAPI document not available"
+    else:
+        asset, content_type, missing = SWAGGER_PATH, "text/html", "Swagger page not available"
     try:
-        response = _response(200, OPENAPI_PATH.read_text(encoding="utf-8"), "application/yaml; charset=utf-8")
+        body = asset.read_text(encoding="utf-8")
     except FileNotFoundError:
-        _log("ERROR", "OpenAPI document not available", requestId=request_id, rawPath=path)
-        return _response(500, "OpenAPI document not available", "text/plain; charset=utf-8")
-    _log("INFO", "Docs request handled", requestId=request_id, rawPath=path, statusCode=response["statusCode"])
-    return response
+        _log("ERROR", missing, requestId=request_id, rawPath=path)
+        return _response(500, missing, "text/plain; charset=utf-8")
+    _log("INFO", "Docs request handled", requestId=request_id, rawPath=path, statusCode=200)
+    return _response(200, body, f"{content_type}; charset=utf-8")

@@ -48,7 +48,7 @@ jobs:
           python -m pip install --target build/request-docs --only-binary=:all: --no-compile \
             --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 \
             --require-hashes -r lambda/request-docs/requirements.txt
-          cp lambda/request-docs/{lambda_function,entra_auth}.py openapi.yaml build/request-docs/
+          cp lambda/request-docs/{lambda_function.py,entra_auth.py,swagger.html} openapi.yaml build/request-docs/
           (cd build/request-docs && zip -qr ../request-docs.zip .)
 
       - name: Deploy Upload Ticket Lambda
