@@ -96,11 +96,9 @@ Use these endpoints and resources when working in development:
 The default `execute-api` address is also enabled. Use it to rule out a custom
 domain problem while troubleshooting.
 
-Swagger UI and the hosted OpenAPI document use Basic authentication, separate
-from upload authentication. The credentials are in the Secrets Manager secret
-`integration-hub-api-file-transfer-api-development-docs-basic-auth`. Inside
-Swagger UI, use **Authorize** with an Entra access token to call the upload
-operations. The deployed contract is the copy bundled with the last release, so
+Sign in with your MoJ work account to view Swagger UI or download the OpenAPI document.
+
+The deployed contract is the copy bundled with the last release, so
 it reflects `main` after deployment.
 
 ## Authentication
@@ -711,8 +709,8 @@ Use the XML `Code` and request ID alongside the HTTP status when investigating.
 
 | Request | Success | Other responses |
 | --- | --- | --- |
-| `GET /docs` or `/docs/` | `200` HTML Swagger page | `401` text `Authentication required`, with a Basic authentication challenge |
-| `GET /openapi.yaml` | `200` YAML | `401` as above; `500` text `OpenAPI document not available` if the bundled file is missing |
+| `GET /docs` or `/docs/` | `200` HTML Swagger page | `302` redirects to staff sign-in without a valid session; `403` if the sign-in response is rejected |
+| `GET /openapi.yaml` | `200` YAML | `302` redirects to staff sign-in without a valid session; `500` text `OpenAPI document not available` if the bundled file is missing |
 
 The docs handler returns `404` text `Not found` for other paths routed to it.
 
@@ -859,7 +857,8 @@ Run the unit tests:
 ```bash
 python -m unittest discover -s lambda/request-upload-ticket -p 'test_lambda_function.py'
 python -m unittest discover -s lambda/request-authorizer -p 'test_lambda_function.py'
-python -m unittest discover -s lambda/request-docs -p 'test_lambda_function.py'
+python -m pip install --require-hashes -r lambda/request-docs/requirements.txt
+python -m unittest discover -s lambda/request-docs
 python -m unittest discover -s scripts -p 'test_*.py'
 ```
 

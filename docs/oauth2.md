@@ -3,7 +3,7 @@
 This page explains how the upload API authenticates callers, where the
 configuration lives and how to test it. Consumer-facing guidance on getting a token is in the [File Transfer API user guide](https://user-guide.integration-hub.service.justice.gov.uk/file-transfer-service/user-guide/uploading-files-with-the-file-transfer-api.html).
 
-The upload routes accept only Entra ID application tokens, obtained with the OAuth2 client-credentials flow. The documentation routes (`/docs` and `/openapi.yaml`) use separate Basic authentication and are not covered here.
+The upload routes accept only Entra ID application tokens, obtained with the OAuth2 client-credentials flow. For access to Swagger UI and the OpenAPI document, see the [developer guide](api-guide.md).
 
 ## How a request is authenticated
 
