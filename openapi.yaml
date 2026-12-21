@@ -123,6 +123,33 @@ paths:
         '409':
           $ref: '#/components/responses/ErrorResponse'
   /transfer-tickets/{transferTicket}:
+    get:
+      tags:
+        - Transfer Tickets
+      summary: Query the status of a file transfer request
+      description: >-
+        Returns the current projected lifecycle status, milestones, malware scan outcome,
+        and downstream delivery status for a transfer ticket belonging to an authorised client.
+      operationId: getTransferStatus
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TransferTicket'
+      responses:
+        '200':
+          description: Current transfer status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferStatusResponse'
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
     delete:
       tags:
         - Multipart Uploads
@@ -421,6 +448,99 @@ components:
         status:
           type: string
           enum: [aborted]
+    TransferStatusResponse:
+      type: object
+      required:
+        - transferTicket
+        - clientId
+        - fileName
+        - status
+        - milestones
+        - deliveries
+      properties:
+        transferTicket:
+          type: string
+          format: uuid
+        clientId:
+          type: string
+        fileName:
+          type: string
+        uploadMode:
+          type: string
+          enum: [single_put, multipart, unknown]
+        declaredSizeBytes:
+          type: integer
+          format: int64
+        actualSizeBytes:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum:
+            - UPLOAD_PENDING
+            - UPLOAD_EXPIRED
+            - UPLOAD_ABORTED
+            - RECEIVED
+            - SCANNING
+            - CLEAN
+            - QUARANTINED
+            - INVESTIGATION_REQUIRED
+            - DELIVERY_IN_PROGRESS
+            - DELIVERED
+            - DELIVERY_FAILED
+            - MANUAL_INTERVENTION_REQUIRED
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        scan:
+          type: object
+          properties:
+            status:
+              type: string
+            recordedAt:
+              type: string
+              format: date-time
+            statusReasons:
+              type: array
+              items:
+                type: string
+        milestones:
+          type: object
+          additionalProperties:
+            type: string
+            format: date-time
+        deliveries:
+          type: array
+          items:
+            type: object
+            properties:
+              actionExecutionId:
+                type: string
+              actionName:
+                type: string
+              status:
+                type: string
+                enum: [requested, succeeded, failed]
+              requestedAt:
+                type: string
+                format: date-time
+              completedAt:
+                type: string
+                format: date-time
+              failureCode:
+                type: string
+              retryable:
+                type: boolean
+        failure:
+          type: object
+          properties:
+            code:
+              type: string
+            summary:
+              type: string
     ErrorResponse:
       type: object
       required:

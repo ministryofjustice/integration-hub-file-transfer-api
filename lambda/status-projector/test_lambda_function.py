@@ -1,0 +1,261 @@
+import os
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+os.environ.setdefault("TRANSFER_STATUS_TABLE", "transfer-status")
+os.environ.setdefault("STATUS_RETENTION_DAYS", "30")
+
+
+class FakeKeyCondition:
+    def __init__(self, name):
+        self.name = name
+
+    def eq(self, value):
+        return (self.name, value)
+
+
+sys.modules["boto3"] = SimpleNamespace(
+    resource=lambda _service_name, **_kwargs: SimpleNamespace(),
+)
+sys.modules["boto3.dynamodb"] = SimpleNamespace()
+sys.modules["boto3.dynamodb.conditions"] = SimpleNamespace(Key=FakeKeyCondition)
+
+import lambda_function as projector
+
+
+class FakeStatusTable:
+    def __init__(self, items=None):
+        self.items = items or {}
+
+    def get_item(self, Key):
+        item = self.items.get(Key["transfer_ticket"])
+        return {"Item": dict(item)} if item is not None else {}
+
+    def put_item(self, Item):
+        self.items[Item["transfer_ticket"]] = dict(Item)
+
+    def query(self, IndexName, KeyConditionExpression, Limit=1):
+        field, value = KeyConditionExpression
+        matches = [
+            {"transfer_ticket": item["transfer_ticket"], field: item[field]}
+            for item in self.items.values()
+            if item.get(field) == value
+        ]
+        return {"Items": matches[:Limit]}
+
+
+class FakeDynamo:
+    def __init__(self, table):
+        self.table = table
+
+    def Table(self, _name):
+        return self.table
+
+
+def _event(detail_type, data, event_time="2026-12-21T14:00:00Z"):
+    return {
+        "version": "0",
+        "id": "evt-1",
+        "source": "uk.gov.justice.service.managed-file-transfer",
+        "detail-type": detail_type,
+        "time": event_time,
+        "detail": {
+            "metadata": {
+                "correlationId": "corr-1",
+                "idempotencyKey": "idem-1",
+            },
+            "data": data,
+        },
+    }
+
+
+class StatusProjectorTests(unittest.TestCase):
+    def setUp(self):
+        self.ticket = "9a1b2c3d-4e5f-6789-abcd-ef0123456789"
+        self.file_id = "3f4e3d7a-4e2f-4bc2-9c4e-5f1ef2d4c501"
+        self.table = FakeStatusTable(
+            {
+                self.ticket: {
+                    "transfer_ticket": self.ticket,
+                    "client_id": "products-poc",
+                    "file_name": "report.csv",
+                    "declared_size_bytes": 4096,
+                    "upload_mode": "single_put",
+                    "status": "UPLOAD_PENDING",
+                    "status_rank": 10,
+                    "created_at": "2026-12-21T13:59:00Z",
+                    "updated_at": "2026-12-21T13:59:00Z",
+                    "milestones": {"uploadRequestedAt": "2026-12-21T13:59:00Z"},
+                    "actions": {},
+                }
+            }
+        )
+        self.dynamo = FakeDynamo(self.table)
+
+    def _run(self, event):
+        with patch.object(projector, "DYNAMODB", self.dynamo):
+            return projector.lambda_handler(event, None)
+
+    def test_ignores_non_api_file_received(self):
+        result = self._run(
+            _event(
+                "FileReceived.v1",
+                {
+                    "fileId": self.file_id,
+                    "object": {"bucket": "incoming", "key": "sftp/a.csv", "versionId": "v1", "sizeBytes": 10},
+                    "provenance": {"ingressMethod": "s3"},
+                },
+            )
+        )
+        self.assertEqual({"ignored": True, "reason": "non-api-transfer"}, result)
+
+    def test_full_happy_path_to_delivered_and_redacts_secrets(self):
+        self._run(
+            _event(
+                "FileReceived.v1",
+                {
+                    "fileId": self.file_id,
+                    "object": {"bucket": "incoming", "key": "products-poc/uploads/a.csv", "versionId": "v1", "sizeBytes": 4096},
+                    "provenance": {
+                        "ingressMethod": "api",
+                        "transferTicket": self.ticket,
+                        "clientId": "products-poc",
+                    },
+                },
+                "2026-12-21T14:00:00Z",
+            )
+        )
+        self.assertEqual("RECEIVED", self.table.items[self.ticket]["status"])
+        self.assertEqual(self.file_id, self.table.items[self.ticket]["file_id"])
+
+        self._run(_event("FileStagedForScanning.v1", {"fileId": self.file_id}, "2026-12-21T14:01:00Z"))
+        self.assertEqual("SCANNING", self.table.items[self.ticket]["status"])
+
+        self._run(
+            _event(
+                "FileScanResultRecorded.v1",
+                {
+                    "fileId": self.file_id,
+                    "scanResultStatus": "NO_THREATS_FOUND",
+                    "recordedAt": "2026-12-21T14:02:00Z",
+                },
+            )
+        )
+        self.assertEqual("NO_THREATS_FOUND", self.table.items[self.ticket]["scan"]["status"])
+
+        self._run(
+            _event(
+                "FileRouted.v1",
+                {"fileId": self.file_id, "route": "clean", "scanResultStatus": "NO_THREATS_FOUND"},
+                "2026-12-21T14:03:00Z",
+            )
+        )
+        self.assertEqual("CLEAN", self.table.items[self.ticket]["status"])
+
+        self._run(
+            _event(
+                "FileActionExecutionRequested.v1",
+                {
+                    "fileId": self.file_id,
+                    "actionExecutionId": "exec-1",
+                    "action": {"name": "push-to-s3"},
+                    "requestedAt": "2026-12-21T14:04:00Z",
+                    "notifications": [],
+                    "configurationReference": {
+                        "secretArn": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:private",
+                        "secretVersionId": "ver-1",
+                    },
+                },
+            )
+        )
+        self.assertEqual("DELIVERY_IN_PROGRESS", self.table.items[self.ticket]["status"])
+        # Ensure configurationReference / secretArn is never persisted.
+        self.assertNotIn("secretArn", str(self.table.items[self.ticket]))
+
+        self._run(
+            _event(
+                "FileActionExecutionCompleted.v1",
+                {
+                    "fileId": self.file_id,
+                    "actionExecutionId": "exec-1",
+                    "actionDefinitionId": "push-to-s3",
+                    "status": "succeeded",
+                    "completedAt": "2026-12-21T14:05:00Z",
+                },
+            )
+        )
+        item = self.table.items[self.ticket]
+        self.assertEqual("DELIVERED", item["status"])
+        self.assertEqual("2026-12-21T14:05:00Z", item["milestones"]["completedAt"])
+
+        # Out-of-order late event must not regress DELIVERED back to SCANNING.
+        self._run(_event("FileStagedForScanning.v1", {"fileId": self.file_id}, "2026-12-21T14:01:00Z"))
+        self.assertEqual("DELIVERED", self.table.items[self.ticket]["status"])
+
+    def test_quarantine_sets_quarantined_and_failure(self):
+        self._run(
+            _event(
+                "FileReceived.v1",
+                {
+                    "fileId": self.file_id,
+                    "object": {"bucket": "incoming", "key": "products-poc/uploads/eicar.txt", "versionId": "v1", "sizeBytes": 68},
+                    "provenance": {"ingressMethod": "api", "transferTicket": self.ticket, "clientId": "products-poc"},
+                },
+            )
+        )
+        self._run(
+            _event(
+                "FileRouted.v1",
+                {"fileId": self.file_id, "route": "quarantine", "scanResultStatus": "THREATS_FOUND"},
+            )
+        )
+        item = self.table.items[self.ticket]
+        self.assertEqual("QUARANTINED", item["status"])
+        self.assertEqual("THREATS_FOUND", item["failure"]["code"])
+
+    def test_delivery_failure_and_manual_intervention(self):
+        self._run(
+            _event(
+                "FileReceived.v1",
+                {
+                    "fileId": self.file_id,
+                    "object": {"bucket": "incoming", "key": "products-poc/uploads/a.csv", "versionId": "v1", "sizeBytes": 100},
+                    "provenance": {"ingressMethod": "api", "transferTicket": self.ticket, "clientId": "products-poc"},
+                },
+            )
+        )
+        self._run(
+            _event(
+                "FileActionExecutionCompleted.v1",
+                {
+                    "fileId": self.file_id,
+                    "actionExecutionId": "exec-1",
+                    "actionDefinitionId": "push-to-sftp",
+                    "status": "failed",
+                    "completedAt": "2026-12-21T14:05:00Z",
+                    "failure": {"code": "CONNECTION_REFUSED", "message": "internal host detail", "retryable": True},
+                },
+            )
+        )
+        self.assertEqual("DELIVERY_FAILED", self.table.items[self.ticket]["status"])
+        self.assertEqual("CONNECTION_REFUSED", self.table.items[self.ticket]["actions"]["exec-1"]["failureCode"])
+
+        self._run(
+            _event(
+                "FileManualInterventionRequired.v1",
+                {
+                    "fileId": self.file_id,
+                    "reasonCode": "ACTION_FAILED",
+                    "description": "Exhausted retries",
+                    "requiredAt": "2026-12-21T14:06:00Z",
+                },
+            )
+        )
+        self.assertEqual("MANUAL_INTERVENTION_REQUIRED", self.table.items[self.ticket]["status"])
+        self.assertEqual("ACTION_FAILED", self.table.items[self.ticket]["failure"]["code"])
+
+
+if __name__ == "__main__":
+    unittest.main()

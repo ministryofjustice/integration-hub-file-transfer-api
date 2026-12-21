@@ -6,7 +6,7 @@ import os
 import posixpath
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import boto3
@@ -26,6 +26,8 @@ DYNAMODB = boto3.resource("dynamodb")
 
 TRANSFER_CLIENTS_TABLE = os.environ["TRANSFER_CLIENTS_TABLE"]
 MULTIPART_SESSIONS_TABLE = os.environ["MULTIPART_SESSIONS_TABLE"]
+TRANSFER_STATUS_TABLE = os.environ.get("TRANSFER_STATUS_TABLE", "")
+STATUS_RETENTION_DAYS = int(os.environ.get("STATUS_RETENTION_DAYS", "30"))
 UPLOAD_BUCKET_NAME = os.environ["UPLOAD_BUCKET_NAME"]
 UPLOAD_BUCKET_KMS_KEY_ARN = os.environ["UPLOAD_BUCKET_KMS_KEY_ARN"]
 DEFAULT_EXPIRY_SECONDS = int(os.environ["PRESIGNED_URL_EXPIRY_SECONDS"])
@@ -290,6 +292,86 @@ def _resolve_part_size_bytes(size_bytes):
     return part_size_bytes, None
 
 
+def _persist_initial_transfer_status(transfer_ticket, client_id, file_name, size_bytes, upload_mode, expiry_seconds):
+    if not TRANSFER_STATUS_TABLE:
+        return
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    upload_expires_iso = (now + timedelta(seconds=expiry_seconds)).isoformat()
+    item = {
+        "transfer_ticket": transfer_ticket,
+        "client_id": client_id,
+        "file_name": Path(file_name).name,
+        "declared_size_bytes": size_bytes,
+        "upload_mode": upload_mode,
+        "status": "UPLOAD_PENDING",
+        "status_rank": 10,
+        "created_at": now_iso,
+        "updated_at": now_iso,
+        "upload_expires_at": upload_expires_iso,
+        "milestones": {"uploadRequestedAt": now_iso},
+        "actions": {},
+        "expires_at_epoch": int(now.timestamp()) + STATUS_RETENTION_DAYS * 24 * 60 * 60,
+    }
+    DYNAMODB.Table(TRANSFER_STATUS_TABLE).put_item(Item=item)
+
+
+def _record_multipart_upload_completed(transfer_ticket):
+    if not TRANSFER_STATUS_TABLE:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        DYNAMODB.Table(TRANSFER_STATUS_TABLE).update_item(
+            Key={"transfer_ticket": transfer_ticket},
+            UpdateExpression="SET #updated_at = :updated_at, #milestones.#upload_completed_at = :completed_at",
+            ConditionExpression="attribute_exists(transfer_ticket)",
+            ExpressionAttributeNames={
+                "#updated_at": "updated_at",
+                "#milestones": "milestones",
+                "#upload_completed_at": "uploadCompletedAt",
+            },
+            ExpressionAttributeValues={
+                ":updated_at": now_iso,
+                ":completed_at": now_iso,
+            },
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+            raise
+
+
+def _record_multipart_upload_aborted(transfer_ticket):
+    if not TRANSFER_STATUS_TABLE:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        DYNAMODB.Table(TRANSFER_STATUS_TABLE).update_item(
+            Key={"transfer_ticket": transfer_ticket},
+            UpdateExpression=(
+                "SET #status = :aborted, #status_rank = :rank, "
+                "#updated_at = :updated_at, #milestones.#upload_aborted_at = :aborted_at"
+            ),
+            ConditionExpression="attribute_exists(transfer_ticket) AND #status = :pending",
+            ExpressionAttributeNames={
+                "#status": "status",
+                "#status_rank": "status_rank",
+                "#updated_at": "updated_at",
+                "#milestones": "milestones",
+                "#upload_aborted_at": "uploadAbortedAt",
+            },
+            ExpressionAttributeValues={
+                ":aborted": "UPLOAD_ABORTED",
+                ":rank": 90,
+                ":pending": "UPLOAD_PENDING",
+                ":updated_at": now_iso,
+                ":aborted_at": now_iso,
+            },
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+            raise
+
+
 def _generate_single_upload(record, request, expiry_seconds):
     file_name = request["fileName"]
     client_id = request["clientId"]
@@ -332,6 +414,15 @@ def _generate_single_upload(record, request, expiry_seconds):
         Params=put_object_params,
         ExpiresIn=expiry_seconds,
         HttpMethod="PUT",
+    )
+
+    _persist_initial_transfer_status(
+        transfer_ticket=transfer_ticket,
+        client_id=client_id,
+        file_name=file_name,
+        size_bytes=request["sizeBytes"],
+        upload_mode="single_put",
+        expiry_seconds=expiry_seconds,
     )
 
     return _response(
@@ -466,6 +557,14 @@ def _generate_multipart_upload(record, request, principal, expiry_seconds, size_
         total_parts=total_parts,
     )
     _persist_multipart_session(session_item)
+    _persist_initial_transfer_status(
+        transfer_ticket=transfer_ticket,
+        client_id=request["clientId"],
+        file_name=request["fileName"],
+        size_bytes=request["sizeBytes"],
+        upload_mode="multipart",
+        expiry_seconds=MULTIPART_SESSION_TTL_SECONDS,
+    )
 
     return _response(
         200,
@@ -738,6 +837,7 @@ def _handle_complete_multipart(event):
             "completed_etag": complete_response.get("ETag", ""),
         },
     )
+    _record_multipart_upload_completed(transfer_ticket)
 
     return _response(
         200,
@@ -778,6 +878,7 @@ def _handle_abort_multipart(event):
         "aborted",
         {"aborted_at": datetime.now(timezone.utc).isoformat()},
     )
+    _record_multipart_upload_aborted(transfer_ticket)
 
     return _response(
         200,

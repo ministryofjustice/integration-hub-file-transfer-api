@@ -369,5 +369,115 @@ class UploadLambdaTests(unittest.TestCase):
         self.assertEqual([], self.fake_s3.abort_calls)
 
 
+class TransferStatusPersistenceTests(unittest.TestCase):
+    def setUp(self):
+        self.clients_table = FakeTable(
+            {
+                "products-poc": {
+                    "client_id": "products-poc",
+                    "enabled": True,
+                    "key_prefix": "products-poc/uploads",
+                    "max_upload_size_bytes": 10 * 1024**3,
+                    "allowed_content_types": [],
+                }
+            }
+        )
+        self.sessions_table = FakeTable()
+        self.status_updates = []
+
+        class RecordingStatusTable(FakeTable):
+            def update_item(inner_self, Key, **kwargs):
+                self.status_updates.append((Key, kwargs))
+
+        self.status_table = RecordingStatusTable()
+        self.fake_dynamo = FakeDynamoResource(
+            {
+                "transfer-clients": self.clients_table,
+                "multipart-sessions": self.sessions_table,
+                "transfer-status": self.status_table,
+            }
+        )
+        self.fake_s3 = FakeS3Client()
+
+    def _event(self, route_key, body=None, path_params=None):
+        event = {
+            "routeKey": route_key,
+            "requestContext": {
+                "requestId": "req-1",
+                "authorizer": {
+                    "jwt": {
+                        "claims": {
+                            "iss": "https://login.microsoftonline.com/tenant-test/v2.0",
+                            "tid": "tenant-test",
+                            "aud": "api-test",
+                            "ver": "2.0",
+                            "idtyp": "app",
+                            "roles": ["FileTransfer.Upload"],
+                            "azp": "consumer-test",
+                        }
+                    }
+                },
+            },
+        }
+        if body is not None:
+            event["body"] = json.dumps(body)
+        if path_params is not None:
+            event["pathParameters"] = path_params
+        return event
+
+    def test_single_put_persists_initial_upload_pending_status(self):
+        with (
+            patch.object(handler, "DYNAMODB", self.fake_dynamo),
+            patch.object(handler, "S3_CLIENT", self.fake_s3),
+            patch.object(handler, "TRANSFER_STATUS_TABLE", "transfer-status"),
+        ):
+            response = handler.lambda_handler(
+                self._event(
+                    "POST /transfer-tickets",
+                    {"clientId": "products-poc", "fileName": "report.csv", "sizeBytes": 4096},
+                ),
+                None,
+            )
+
+        self.assertEqual(200, response["statusCode"])
+        ticket = json.loads(response["body"])["transferTicket"]
+        status_item = self.status_table.items[ticket]
+        self.assertEqual("products-poc", status_item["client_id"])
+        self.assertEqual("report.csv", status_item["file_name"])
+        self.assertEqual("single_put", status_item["upload_mode"])
+        self.assertEqual("UPLOAD_PENDING", status_item["status"])
+        self.assertEqual(10, status_item["status_rank"])
+        self.assertIn("uploadRequestedAt", status_item["milestones"])
+
+    def test_multipart_create_and_abort_updates_status_table(self):
+        with (
+            patch.object(handler, "DYNAMODB", self.fake_dynamo),
+            patch.object(handler, "S3_CLIENT", self.fake_s3),
+            patch.object(handler, "TRANSFER_STATUS_TABLE", "transfer-status"),
+        ):
+            create_resp = handler.lambda_handler(
+                self._event(
+                    "POST /transfer-tickets",
+                    {"clientId": "products-poc", "fileName": "big.bin", "sizeBytes": 2 * 1024**3},
+                ),
+                None,
+            )
+            self.assertEqual(200, create_resp["statusCode"])
+            ticket = json.loads(create_resp["body"])["transferTicket"]
+            self.assertEqual("multipart", self.status_table.items[ticket]["upload_mode"])
+            self.assertEqual("UPLOAD_PENDING", self.status_table.items[ticket]["status"])
+
+            abort_resp = handler.lambda_handler(
+                self._event("DELETE /transfer-tickets/{transferTicket}", None, {"transferTicket": ticket}),
+                None,
+            )
+            self.assertEqual(200, abort_resp["statusCode"])
+
+        self.assertEqual(1, len(self.status_updates))
+        key, kwargs = self.status_updates[0]
+        self.assertEqual({"transfer_ticket": ticket}, key)
+        self.assertEqual("UPLOAD_ABORTED", kwargs["ExpressionAttributeValues"][":aborted"])
+
+
 if __name__ == "__main__":
     unittest.main()
