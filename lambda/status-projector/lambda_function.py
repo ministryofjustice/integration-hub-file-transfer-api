@@ -284,7 +284,7 @@ def _apply_downstream_event(item, detail_type, event_time, data):
         action_status = data["status"]
         existing_action = dict(actions.get(execution_id) or {})
         existing_action["actionExecutionId"] = execution_id
-        existing_action.setdefault("actionName", data.get("actionDefinitionId", "delivery"))
+        existing_action.setdefault("actionName", "delivery")
         existing_action["status"] = action_status
         existing_action["completedAt"] = completed_at
 
