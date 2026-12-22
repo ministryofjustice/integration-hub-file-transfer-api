@@ -6,15 +6,27 @@ from pathlib import Path
 
 import boto3
 from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
 
 
 DYNAMODB = boto3.resource("dynamodb")
 
 TRANSFER_STATUS_TABLE = os.environ["TRANSFER_STATUS_TABLE"]
 STATUS_RETENTION_DAYS = int(os.environ.get("STATUS_RETENTION_DAYS", "30"))
+UNRESOLVED_FILE_RETRY_WINDOW_SECONDS = int(
+    os.environ.get("UNRESOLVED_FILE_RETRY_WINDOW_SECONDS", "90")
+)
+MAX_OPTIMISTIC_LOCK_RETRIES = 5
 
 EVENT_SOURCE = "uk.gov.justice.service.managed-file-transfer"
 FILE_ID_INDEX = "file_id-index"
+
+TERMINAL_NON_DELIVERY_STATUSES = {
+    "QUARANTINED",
+    "INVESTIGATION_REQUIRED",
+    "UPLOAD_ABORTED",
+    "MANUAL_INTERVENTION_REQUIRED",
+}
 
 STATUS_RANKS = {
     "UPLOAD_PENDING": 10,
@@ -48,6 +60,18 @@ def _now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _parse_iso(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _is_within_retry_window(event_time):
+    try:
+        age_seconds = (datetime.now(timezone.utc) - _parse_iso(event_time)).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    return age_seconds <= UNRESOLVED_FILE_RETRY_WINDOW_SECONDS
+
+
 def _advance_status(item, new_status):
     current_rank = int(item.get("status_rank", 0))
     new_rank = STATUS_RANKS[new_status]
@@ -56,8 +80,60 @@ def _advance_status(item, new_status):
         item["status_rank"] = new_rank
 
 
+def _recompute_delivery_status(item, milestones, actions):
+    if not actions or item.get("status") in TERMINAL_NON_DELIVERY_STATUSES:
+        return
+
+    statuses = [entry.get("status") for entry in actions.values()]
+    if "failed" in statuses:
+        _advance_status(item, "DELIVERY_FAILED")
+        failed_entry = next(entry for entry in actions.values() if entry.get("status") == "failed")
+        item.setdefault(
+            "failure",
+            {
+                "code": failed_entry.get("failureCode", "DELIVERY_FAILED"),
+                "summary": "One or more downstream delivery actions failed.",
+            },
+        )
+    elif all(status == "succeeded" for status in statuses):
+        _advance_status(item, "DELIVERED")
+        completed_times = [entry["completedAt"] for entry in actions.values() if entry.get("completedAt")]
+        if completed_times:
+            milestones["completedAt"] = max(completed_times, key=_parse_iso)
+    else:
+        # An additional action was requested after an earlier action already succeeded;
+        # keep status as DELIVERY_IN_PROGRESS until all observed actions finish.
+        item["status"] = "DELIVERY_IN_PROGRESS"
+        item["status_rank"] = STATUS_RANKS["DELIVERY_IN_PROGRESS"]
+        milestones.pop("completedAt", None)
+
+
 def _table():
     return DYNAMODB.Table(TRANSFER_STATUS_TABLE)
+
+
+def _conditional_put_item(item, previous_exists, previous_version):
+    next_version = (int(previous_version) if previous_version is not None else 0) + 1
+    item["version"] = next_version
+
+    if not previous_exists:
+        _table().put_item(
+            Item=item,
+            ConditionExpression="attribute_not_exists(transfer_ticket)",
+        )
+    elif previous_version is None:
+        _table().put_item(
+            Item=item,
+            ConditionExpression="attribute_exists(transfer_ticket) AND attribute_not_exists(#version)",
+            ExpressionAttributeNames={"#version": "version"},
+        )
+    else:
+        _table().put_item(
+            Item=item,
+            ConditionExpression="attribute_exists(transfer_ticket) AND #version = :expected_version",
+            ExpressionAttributeNames={"#version": "version"},
+            ExpressionAttributeValues={":expected_version": int(previous_version)},
+        )
 
 
 def _find_transfer_ticket_by_file_id(file_id):
@@ -78,42 +154,52 @@ def _handle_file_received(event, data, metadata):
     transfer_ticket = provenance["transferTicket"]
     file_id = data["fileId"]
     event_time = event.get("time") or _now_iso()
-    now = datetime.now(timezone.utc)
-    now_iso = now.isoformat()
 
-    existing = _table().get_item(Key={"transfer_ticket": transfer_ticket}).get("Item")
-    if existing:
-        item = dict(existing)
-    else:
-        item = {
-            "transfer_ticket": transfer_ticket,
-            "client_id": provenance.get("clientId", ""),
-            "file_name": Path(data["object"]["key"]).name,
-            "upload_mode": "unknown",
-            "status": "RECEIVED",
-            "status_rank": STATUS_RANKS["RECEIVED"],
-            "created_at": event_time,
-            "milestones": {},
-            "actions": {},
-            "expires_at_epoch": int(now.timestamp()) + STATUS_RETENTION_DAYS * 24 * 60 * 60,
-        }
+    for _attempt in range(MAX_OPTIMISTIC_LOCK_RETRIES):
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        existing = _table().get_item(Key={"transfer_ticket": transfer_ticket}).get("Item")
+        previous_exists = existing is not None
+        previous_version = existing.get("version") if existing else None
 
-    item["file_id"] = file_id
-    item["actual_size_bytes"] = int(data["object"]["sizeBytes"])
-    if metadata.get("correlationId"):
-        item["correlation_id"] = metadata["correlationId"]
-    if provenance.get("clientId") and not item.get("client_id"):
-        item["client_id"] = provenance["clientId"]
+        if existing:
+            item = dict(existing)
+        else:
+            item = {
+                "transfer_ticket": transfer_ticket,
+                "client_id": provenance.get("clientId", ""),
+                "file_name": Path(data["object"]["key"]).name,
+                "upload_mode": "unknown",
+                "status": "RECEIVED",
+                "status_rank": STATUS_RANKS["RECEIVED"],
+                "created_at": event_time,
+                "milestones": {},
+                "actions": {},
+                "expires_at_epoch": int(now.timestamp()) + STATUS_RETENTION_DAYS * 24 * 60 * 60,
+            }
 
-    milestones = dict(item.get("milestones") or {})
-    milestones.setdefault("receivedAt", event_time)
-    item["milestones"] = milestones
-    item.setdefault("actions", {})
-    _advance_status(item, "RECEIVED")
-    item["updated_at"] = now_iso
+        item["file_id"] = file_id
+        item["actual_size_bytes"] = int(data["object"]["sizeBytes"])
+        if metadata.get("correlationId"):
+            item["correlation_id"] = metadata["correlationId"]
+        if provenance.get("clientId") and not item.get("client_id"):
+            item["client_id"] = provenance["clientId"]
 
-    _table().put_item(Item=item)
-    return {"projected": True, "transferTicket": transfer_ticket, "status": item["status"]}
+        milestones = dict(item.get("milestones") or {})
+        milestones.setdefault("receivedAt", event_time)
+        item["milestones"] = milestones
+        item.setdefault("actions", {})
+        _advance_status(item, "RECEIVED")
+        item["updated_at"] = now_iso
+
+        try:
+            _conditional_put_item(item, previous_exists, previous_version)
+            return {"projected": True, "transferTicket": transfer_ticket, "status": item["status"]}
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                raise
+
+    raise RuntimeError(f"Optimistic lock contention projecting FileReceived.v1 for {transfer_ticket}")
 
 
 def _apply_downstream_event(item, detail_type, event_time, data):
@@ -167,7 +253,7 @@ def _apply_downstream_event(item, detail_type, event_time, data):
         existing_action.setdefault("status", "requested")
         existing_action["requestedAt"] = data.get("requestedAt") or event_time
         actions[execution_id] = existing_action
-        _advance_status(item, "DELIVERY_IN_PROGRESS")
+        _recompute_delivery_status(item, milestones, actions)
 
     elif detail_type == "FileActionExecutionCompleted.v1":
         execution_id = data["actionExecutionId"]
@@ -186,21 +272,7 @@ def _apply_downstream_event(item, detail_type, event_time, data):
                 existing_action["retryable"] = bool(failure_detail["retryable"])
 
         actions[execution_id] = existing_action
-
-        action_statuses = [entry.get("status") for entry in actions.values()]
-        if "failed" in action_statuses:
-            _advance_status(item, "DELIVERY_FAILED")
-            failure_code = existing_action.get("failureCode", "DELIVERY_FAILED")
-            item.setdefault(
-                "failure",
-                {
-                    "code": failure_code,
-                    "summary": "One or more downstream delivery actions failed.",
-                },
-            )
-        elif action_statuses and all(s == "succeeded" for s in action_statuses):
-            _advance_status(item, "DELIVERED")
-            milestones["completedAt"] = completed_at
+        _recompute_delivery_status(item, milestones, actions)
 
     elif detail_type == "FileManualInterventionRequired.v1":
         required_at = data.get("requiredAt") or event_time
@@ -238,22 +310,33 @@ def lambda_handler(event, _context):
 
     transfer_ticket = _find_transfer_ticket_by_file_id(file_id)
     if not transfer_ticket:
-        _log("INFO", "Ignoring event for non-API fileId", detailType=detail_type, fileId=file_id)
+        if _is_within_retry_window(event_time):
+            raise RuntimeError(
+                f"Transfer status record not yet projected for fileId '{file_id}' ({detail_type})"
+            )
+        _log("INFO", "Ignoring aged event for non-API fileId", detailType=detail_type, fileId=file_id)
         return {"ignored": True, "reason": "unknown-file-id"}
 
-    item = _table().get_item(Key={"transfer_ticket": transfer_ticket}).get("Item")
-    if not item:
-        return {"ignored": True, "reason": "missing-status-item"}
+    for _attempt in range(MAX_OPTIMISTIC_LOCK_RETRIES):
+        item = _table().get_item(Key={"transfer_ticket": transfer_ticket}).get("Item")
+        if not item:
+            return {"ignored": True, "reason": "missing-status-item"}
 
-    updated = _apply_downstream_event(dict(item), detail_type, event_time, data)
-    _table().put_item(Item=updated)
+        previous_version = item.get("version")
+        updated = _apply_downstream_event(dict(item), detail_type, event_time, data)
+        try:
+            _conditional_put_item(updated, True, previous_version)
+            _log(
+                "INFO",
+                "Projected MFT lifecycle event",
+                detailType=detail_type,
+                transferTicket=transfer_ticket,
+                fileId=file_id,
+                status=updated["status"],
+            )
+            return {"projected": True, "transferTicket": transfer_ticket, "status": updated["status"]}
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                raise
 
-    _log(
-        "INFO",
-        "Projected MFT lifecycle event",
-        detailType=detail_type,
-        transferTicket=transfer_ticket,
-        fileId=file_id,
-        status=updated["status"],
-    )
-    return {"projected": True, "transferTicket": transfer_ticket, "status": updated["status"]}
+    raise RuntimeError(f"Optimistic lock contention projecting {detail_type} for {transfer_ticket}")

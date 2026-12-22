@@ -90,7 +90,8 @@ def _authorizer_context(event):
 
 def _effective_status(item):
     status = item.get("status", "UPLOAD_PENDING")
-    if status == "UPLOAD_PENDING" and item.get("upload_expires_at"):
+    milestones = item.get("milestones") or {}
+    if status == "UPLOAD_PENDING" and not milestones.get("uploadCompletedAt") and item.get("upload_expires_at"):
         try:
             expires_at = datetime.fromisoformat(item["upload_expires_at"].replace("Z", "+00:00"))
             if datetime.now(timezone.utc) >= expires_at:

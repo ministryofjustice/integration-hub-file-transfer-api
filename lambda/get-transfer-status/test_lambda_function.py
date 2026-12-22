@@ -128,6 +128,24 @@ class GetTransferStatusTests(unittest.TestCase):
         self.assertEqual(200, response["statusCode"])
         self.assertEqual("UPLOAD_EXPIRED", json.loads(response["body"])["status"])
 
+    def test_completed_multipart_upload_does_not_report_upload_expired(self):
+        self.table.items["completed-pending-ticket"] = {
+            "transfer_ticket": "completed-pending-ticket",
+            "client_id": "products-poc",
+            "file_name": "big.bin",
+            "status": "UPLOAD_PENDING",
+            "upload_expires_at": "2020-01-01T00:00:00+00:00",
+            "created_at": "2020-01-01T00:00:00+00:00",
+            "updated_at": "2020-01-01T00:00:00+00:00",
+            "milestones": {"uploadCompletedAt": "2020-01-01T00:05:00+00:00"},
+            "actions": {},
+        }
+        with patch.object(handler, "DYNAMODB", self.dynamo):
+            response = handler.lambda_handler(_event("completed-pending-ticket"), None)
+
+        self.assertEqual(200, response["statusCode"])
+        self.assertEqual("UPLOAD_PENDING", json.loads(response["body"])["status"])
+
     def test_returns_404_for_unknown_ticket(self):
         with patch.object(handler, "DYNAMODB", self.dynamo):
             response = handler.lambda_handler(_event("missing-ticket"), None)

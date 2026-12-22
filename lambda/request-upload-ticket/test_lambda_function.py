@@ -478,6 +478,52 @@ class TransferStatusPersistenceTests(unittest.TestCase):
         self.assertEqual({"transfer_ticket": ticket}, key)
         self.assertEqual("UPLOAD_ABORTED", kwargs["ExpressionAttributeValues"][":aborted"])
 
+    def test_terminal_session_retries_repair_status_without_repeating_s3(self):
+        self.sessions_table.items["ticket-done"] = {
+            "transfer_ticket": "ticket-done",
+            "status": "completed",
+            "client_id": "products-poc",
+            "bucket": handler.UPLOAD_BUCKET_NAME,
+            "object_key": "products-poc/uploads/big.bin",
+            "upload_id": "upload-1",
+            "completed_etag": '"etag-1"',
+        }
+        self.sessions_table.items["ticket-aborted"] = {
+            "transfer_ticket": "ticket-aborted",
+            "status": "aborted",
+            "client_id": "products-poc",
+            "bucket": handler.UPLOAD_BUCKET_NAME,
+            "object_key": "products-poc/uploads/big.bin",
+            "upload_id": "upload-2",
+        }
+        with (
+            patch.object(handler, "DYNAMODB", self.fake_dynamo),
+            patch.object(handler, "S3_CLIENT", self.fake_s3),
+            patch.object(handler, "TRANSFER_STATUS_TABLE", "transfer-status"),
+        ):
+            comp_resp = handler.lambda_handler(
+                self._event(
+                    "POST /transfer-tickets/{transferTicket}/complete",
+                    {"parts": [{"partNumber": 1, "eTag": '"etag-1"'}]},
+                    {"transferTicket": "ticket-done"},
+                ),
+                None,
+            )
+            abort_resp = handler.lambda_handler(
+                self._event(
+                    "DELETE /transfer-tickets/{transferTicket}",
+                    None,
+                    {"transferTicket": "ticket-aborted"},
+                ),
+                None,
+            )
+
+        self.assertEqual(200, comp_resp["statusCode"])
+        self.assertEqual(200, abort_resp["statusCode"])
+        self.assertEqual([], self.fake_s3.complete_calls)
+        self.assertEqual([], self.fake_s3.abort_calls)
+        self.assertEqual(2, len(self.status_updates))
+
 
 if __name__ == "__main__":
     unittest.main()

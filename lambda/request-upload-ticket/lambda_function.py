@@ -306,6 +306,7 @@ def _persist_initial_transfer_status(transfer_ticket, client_id, file_name, size
         "upload_mode": upload_mode,
         "status": "UPLOAD_PENDING",
         "status_rank": 10,
+        "version": 1,
         "created_at": now_iso,
         "updated_at": now_iso,
         "upload_expires_at": upload_expires_iso,
@@ -323,16 +324,23 @@ def _record_multipart_upload_completed(transfer_ticket):
     try:
         DYNAMODB.Table(TRANSFER_STATUS_TABLE).update_item(
             Key={"transfer_ticket": transfer_ticket},
-            UpdateExpression="SET #updated_at = :updated_at, #milestones.#upload_completed_at = :completed_at",
+            UpdateExpression=(
+                "SET #updated_at = :updated_at, "
+                "#milestones.#upload_completed_at = if_not_exists(#milestones.#upload_completed_at, :completed_at), "
+                "#version = if_not_exists(#version, :zero) + :one"
+            ),
             ConditionExpression="attribute_exists(transfer_ticket)",
             ExpressionAttributeNames={
                 "#updated_at": "updated_at",
                 "#milestones": "milestones",
                 "#upload_completed_at": "uploadCompletedAt",
+                "#version": "version",
             },
             ExpressionAttributeValues={
                 ":updated_at": now_iso,
                 ":completed_at": now_iso,
+                ":zero": 0,
+                ":one": 1,
             },
         )
     except ClientError as exc:
@@ -349,15 +357,18 @@ def _record_multipart_upload_aborted(transfer_ticket):
             Key={"transfer_ticket": transfer_ticket},
             UpdateExpression=(
                 "SET #status = :aborted, #status_rank = :rank, "
-                "#updated_at = :updated_at, #milestones.#upload_aborted_at = :aborted_at"
+                "#updated_at = :updated_at, "
+                "#milestones.#upload_aborted_at = if_not_exists(#milestones.#upload_aborted_at, :aborted_at), "
+                "#version = if_not_exists(#version, :zero) + :one"
             ),
-            ConditionExpression="attribute_exists(transfer_ticket) AND #status = :pending",
+            ConditionExpression="attribute_exists(transfer_ticket) AND (#status = :pending OR #status = :aborted)",
             ExpressionAttributeNames={
                 "#status": "status",
                 "#status_rank": "status_rank",
                 "#updated_at": "updated_at",
                 "#milestones": "milestones",
                 "#upload_aborted_at": "uploadAbortedAt",
+                "#version": "version",
             },
             ExpressionAttributeValues={
                 ":aborted": "UPLOAD_ABORTED",
@@ -365,6 +376,8 @@ def _record_multipart_upload_aborted(transfer_ticket):
                 ":pending": "UPLOAD_PENDING",
                 ":updated_at": now_iso,
                 ":aborted_at": now_iso,
+                ":zero": 0,
+                ":one": 1,
             },
         )
     except ClientError as exc:
@@ -649,7 +662,7 @@ def _normalise_part_numbers(request, session):
     return normalised, None
 
 
-def _load_active_session(transfer_ticket, allowed_client_ids):
+def _load_active_session(transfer_ticket, allowed_client_ids, allowed_terminal_status=None):
     session = _get_multipart_session(transfer_ticket)
     if session is None:
         return None, _response(404, {"message": f"Unknown transfer ticket '{transfer_ticket}'"})
@@ -662,12 +675,13 @@ def _load_active_session(transfer_ticket, allowed_client_ids):
     if access_error:
         return None, access_error
 
-    if session.get("status") != "initiated":
+    status = session.get("status")
+    if status != "initiated" and (allowed_terminal_status is None or status != allowed_terminal_status):
         return None, _response(
             409,
             {
                 "message": f"Transfer ticket '{transfer_ticket}' is not active",
-                "status": session.get("status"),
+                "status": status,
             },
         )
 
@@ -772,9 +786,33 @@ def _handle_complete_multipart(event):
     except (ValueError, json.JSONDecodeError) as exc:
         return _response(400, {"message": str(exc)})
 
-    session, error_response = _load_active_session(transfer_ticket, _allowed_client_ids(event))
+    session, error_response = _load_active_session(
+        transfer_ticket,
+        _allowed_client_ids(event),
+        allowed_terminal_status="completed",
+    )
     if error_response:
         return error_response
+
+    if session.get("status") == "completed":
+        _record_multipart_upload_completed(transfer_ticket)
+        return _response(
+            200,
+            {
+                "transferTicket": transfer_ticket,
+                "clientId": session["client_id"],
+                "status": "completed",
+                "object": {
+                    "bucket": session["bucket"],
+                    "key": session["object_key"],
+                },
+                "result": {
+                    "eTag": session.get("completed_etag"),
+                    "location": None,
+                    "partCount": None,
+                },
+            },
+        )
 
     parts = request.get("parts")
     if not isinstance(parts, list) or not parts:
@@ -829,6 +867,7 @@ def _handle_complete_multipart(event):
         return _response(status, {"message": message, "code": code})
 
 
+    _record_multipart_upload_completed(transfer_ticket)
     _update_multipart_session(
         transfer_ticket,
         "completed",
@@ -837,7 +876,6 @@ def _handle_complete_multipart(event):
             "completed_etag": complete_response.get("ETag", ""),
         },
     )
-    _record_multipart_upload_completed(transfer_ticket)
 
     return _response(
         200,
@@ -863,9 +901,24 @@ def _handle_abort_multipart(event):
     if not transfer_ticket:
         return _response(400, {"message": "transferTicket path parameter is required"})
 
-    session, error_response = _load_active_session(transfer_ticket, _allowed_client_ids(event))
+    session, error_response = _load_active_session(
+        transfer_ticket,
+        _allowed_client_ids(event),
+        allowed_terminal_status="aborted",
+    )
     if error_response:
         return error_response
+
+    if session.get("status") == "aborted":
+        _record_multipart_upload_aborted(transfer_ticket)
+        return _response(
+            200,
+            {
+                "transferTicket": transfer_ticket,
+                "clientId": session["client_id"],
+                "status": "aborted",
+            },
+        )
 
     S3_CLIENT.abort_multipart_upload(
         Bucket=session["bucket"],
@@ -873,12 +926,12 @@ def _handle_abort_multipart(event):
         UploadId=session["upload_id"],
     )
 
+    _record_multipart_upload_aborted(transfer_ticket)
     _update_multipart_session(
         transfer_ticket,
         "aborted",
         {"aborted_at": datetime.now(timezone.utc).isoformat()},
     )
-    _record_multipart_upload_aborted(transfer_ticket)
 
     return _response(
         200,

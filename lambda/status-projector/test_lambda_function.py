@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -16,11 +17,18 @@ class FakeKeyCondition:
         return (self.name, value)
 
 
+class FakeClientError(Exception):
+    def __init__(self, code):
+        self.response = {"Error": {"Code": code}}
+
+
 sys.modules["boto3"] = SimpleNamespace(
     resource=lambda _service_name, **_kwargs: SimpleNamespace(),
 )
 sys.modules["boto3.dynamodb"] = SimpleNamespace()
 sys.modules["boto3.dynamodb.conditions"] = SimpleNamespace(Key=FakeKeyCondition)
+sys.modules["botocore"] = SimpleNamespace()
+sys.modules["botocore.exceptions"] = SimpleNamespace(ClientError=FakeClientError)
 
 import lambda_function as projector
 
@@ -28,12 +36,16 @@ import lambda_function as projector
 class FakeStatusTable:
     def __init__(self, items=None):
         self.items = items or {}
+        self.fail_next_put_with_conflict = False
 
     def get_item(self, Key):
         item = self.items.get(Key["transfer_ticket"])
         return {"Item": dict(item)} if item is not None else {}
 
-    def put_item(self, Item):
+    def put_item(self, Item, **_kwargs):
+        if self.fail_next_put_with_conflict:
+            self.fail_next_put_with_conflict = False
+            raise FakeClientError("ConditionalCheckFailedException")
         self.items[Item["transfer_ticket"]] = dict(Item)
 
     def query(self, IndexName, KeyConditionExpression, Limit=1):
@@ -255,6 +267,104 @@ class StatusProjectorTests(unittest.TestCase):
         )
         self.assertEqual("MANUAL_INTERVENTION_REQUIRED", self.table.items[self.ticket]["status"])
         self.assertEqual("ACTION_FAILED", self.table.items[self.ticket]["failure"]["code"])
+
+    def test_late_action_request_reopens_delivery_and_uses_max_completed_at(self):
+        self._run(
+            _event(
+                "FileReceived.v1",
+                {
+                    "fileId": self.file_id,
+                    "object": {"bucket": "incoming", "key": "products-poc/uploads/a.csv", "versionId": "v1", "sizeBytes": 100},
+                    "provenance": {"ingressMethod": "api", "transferTicket": self.ticket, "clientId": "products-poc"},
+                },
+            )
+        )
+        # Action A completes first
+        self._run(
+            _event(
+                "FileActionExecutionCompleted.v1",
+                {
+                    "fileId": self.file_id,
+                    "actionExecutionId": "exec-a",
+                    "actionDefinitionId": "push-to-s3",
+                    "status": "succeeded",
+                    "completedAt": "2026-12-21T14:05:00Z",
+                },
+            )
+        )
+        self.assertEqual("DELIVERED", self.table.items[self.ticket]["status"])
+
+        # Action B request arrives late -> must revert to DELIVERY_IN_PROGRESS
+        self._run(
+            _event(
+                "FileActionExecutionRequested.v1",
+                {
+                    "fileId": self.file_id,
+                    "actionExecutionId": "exec-b",
+                    "action": {"name": "notify-email"},
+                    "requestedAt": "2026-12-21T14:04:30Z",
+                },
+            )
+        )
+        self.assertEqual("DELIVERY_IN_PROGRESS", self.table.items[self.ticket]["status"])
+        self.assertNotIn("completedAt", self.table.items[self.ticket]["milestones"])
+
+        # Action B completes later -> DELIVERED with max timestamp
+        self._run(
+            _event(
+                "FileActionExecutionCompleted.v1",
+                {
+                    "fileId": self.file_id,
+                    "actionExecutionId": "exec-b",
+                    "actionDefinitionId": "notify-email",
+                    "status": "succeeded",
+                    "completedAt": "2026-12-21T14:06:00Z",
+                },
+            )
+        )
+        self.assertEqual("DELIVERED", self.table.items[self.ticket]["status"])
+        self.assertEqual("2026-12-21T14:06:00Z", self.table.items[self.ticket]["milestones"]["completedAt"])
+
+        # Replaying Action A's earlier completion must not move completedAt backward
+        self._run(
+            _event(
+                "FileActionExecutionCompleted.v1",
+                {
+                    "fileId": self.file_id,
+                    "actionExecutionId": "exec-a",
+                    "actionDefinitionId": "push-to-s3",
+                    "status": "succeeded",
+                    "completedAt": "2026-12-21T14:05:00Z",
+                },
+            )
+        )
+        self.assertEqual("2026-12-21T14:06:00Z", self.table.items[self.ticket]["milestones"]["completedAt"])
+
+    def test_fresh_unresolved_file_id_raises_for_retry_while_aged_is_ignored(self):
+        fresh_time = datetime.now(timezone.utc).isoformat()
+        with self.assertRaisesRegex(RuntimeError, "not yet projected"):
+            self._run(_event("FileStagedForScanning.v1", {"fileId": "missing-file"}, fresh_time))
+
+        aged_result = self._run(
+            _event("FileStagedForScanning.v1", {"fileId": "missing-file"}, "2020-01-01T00:00:00Z")
+        )
+        self.assertEqual({"ignored": True, "reason": "unknown-file-id"}, aged_result)
+
+    def test_optimistic_lock_retries_on_conditional_check_failure(self):
+        self.table.fail_next_put_with_conflict = True
+        result = self._run(
+            _event(
+                "FileReceived.v1",
+                {
+                    "fileId": self.file_id,
+                    "object": {"bucket": "incoming", "key": "products-poc/uploads/a.csv", "versionId": "v1", "sizeBytes": 100},
+                    "provenance": {"ingressMethod": "api", "transferTicket": self.ticket, "clientId": "products-poc"},
+                },
+            )
+        )
+        self.assertTrue(result["projected"])
+        self.assertEqual("RECEIVED", self.table.items[self.ticket]["status"])
+        self.assertEqual(1, self.table.items[self.ticket]["version"])
 
 
 if __name__ == "__main__":
