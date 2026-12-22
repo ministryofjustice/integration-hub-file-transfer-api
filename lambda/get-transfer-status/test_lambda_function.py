@@ -151,6 +151,12 @@ class GetTransferStatusTests(unittest.TestCase):
             response = handler.lambda_handler(_event("missing-ticket"), None)
         self.assertEqual(404, response["statusCode"])
 
+    def test_returns_404_for_non_api_marker_item(self):
+        self.table.items["non-api#file-1"] = {"transfer_ticket": "non-api#file-1", "file_id": "file-1", "non_api": True}
+        with patch.object(handler, "DYNAMODB", self.dynamo):
+            response = handler.lambda_handler(_event("non-api#file-1"), None)
+        self.assertEqual(404, response["statusCode"])
+
     def test_returns_403_for_other_client_ticket(self):
         with patch.object(handler, "DYNAMODB", self.dynamo):
             response = handler.lambda_handler(_event("ticket-1", azp="other-consumer"), None)

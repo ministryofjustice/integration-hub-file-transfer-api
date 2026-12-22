@@ -143,7 +143,7 @@ def lambda_handler(event, _context):
         Key={"transfer_ticket": transfer_ticket}
     ).get("Item")
 
-    if not item:
+    if not item or item.get("non_api"):
         return _response(404, {"message": f"Unknown transfer ticket '{transfer_ticket}'"})
 
     client_id = item.get("client_id", "")

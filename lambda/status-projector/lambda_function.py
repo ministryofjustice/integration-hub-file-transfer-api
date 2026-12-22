@@ -13,13 +13,11 @@ DYNAMODB = boto3.resource("dynamodb")
 
 TRANSFER_STATUS_TABLE = os.environ["TRANSFER_STATUS_TABLE"]
 STATUS_RETENTION_DAYS = int(os.environ.get("STATUS_RETENTION_DAYS", "30"))
-UNRESOLVED_FILE_RETRY_WINDOW_SECONDS = int(
-    os.environ.get("UNRESOLVED_FILE_RETRY_WINDOW_SECONDS", "90")
-)
 MAX_OPTIMISTIC_LOCK_RETRIES = 5
 
 EVENT_SOURCE = "uk.gov.justice.service.managed-file-transfer"
 FILE_ID_INDEX = "file_id-index"
+NON_API_TICKET_PREFIX = "non-api#"
 
 TERMINAL_NON_DELIVERY_STATUSES = {
     "QUARANTINED",
@@ -62,14 +60,6 @@ def _now_iso():
 
 def _parse_iso(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
-
-
-def _is_within_retry_window(event_time):
-    try:
-        age_seconds = (datetime.now(timezone.utc) - _parse_iso(event_time)).total_seconds()
-    except (TypeError, ValueError):
-        return False
-    return age_seconds <= UNRESOLVED_FILE_RETRY_WINDOW_SECONDS
 
 
 def _advance_status(item, new_status):
@@ -146,13 +136,32 @@ def _find_transfer_ticket_by_file_id(file_id):
     return items[0]["transfer_ticket"] if items else None
 
 
+def _record_non_api_file(file_id):
+    now = datetime.now(timezone.utc)
+    item = {
+        "transfer_ticket": f"{NON_API_TICKET_PREFIX}{file_id}",
+        "file_id": file_id,
+        "non_api": True,
+        "expires_at_epoch": int(now.timestamp()) + STATUS_RETENTION_DAYS * 24 * 60 * 60,
+    }
+    try:
+        _table().put_item(
+            Item=item,
+            ConditionExpression="attribute_not_exists(transfer_ticket)",
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+            raise
+
+
 def _handle_file_received(event, data, metadata):
+    file_id = data["fileId"]
     provenance = data.get("provenance") or {}
     if provenance.get("ingressMethod") != "api" or not provenance.get("transferTicket"):
+        _record_non_api_file(file_id)
         return {"ignored": True, "reason": "non-api-transfer"}
 
     transfer_ticket = provenance["transferTicket"]
-    file_id = data["fileId"]
     event_time = event.get("time") or _now_iso()
 
     for _attempt in range(MAX_OPTIMISTIC_LOCK_RETRIES):
@@ -166,6 +175,16 @@ def _handle_file_received(event, data, metadata):
         previous_version = existing.get("version") if existing else None
 
         if existing:
+            existing_file_id = existing.get("file_id")
+            if existing_file_id and existing_file_id != file_id:
+                _log(
+                    "WARNING",
+                    "Ignoring FileReceived.v1 for transferTicket already bound to another fileId",
+                    transferTicket=transfer_ticket,
+                    existingFileId=existing_file_id,
+                    ignoredFileId=file_id,
+                )
+                return {"ignored": True, "reason": "ticket-already-bound"}
             item = dict(existing)
         else:
             item = {
@@ -313,12 +332,12 @@ def lambda_handler(event, _context):
 
     transfer_ticket = _find_transfer_ticket_by_file_id(file_id)
     if not transfer_ticket:
-        if _is_within_retry_window(event_time):
-            raise RuntimeError(
-                f"Transfer status record not yet projected for fileId '{file_id}' ({detail_type})"
-            )
-        _log("INFO", "Ignoring aged event for non-API fileId", detailType=detail_type, fileId=file_id)
-        return {"ignored": True, "reason": "unknown-file-id"}
+        raise RuntimeError(
+            f"Transfer status record not yet projected for fileId '{file_id}' ({detail_type})"
+        )
+    if transfer_ticket.startswith(NON_API_TICKET_PREFIX):
+        _log("INFO", "Ignoring event for recorded non-API fileId", detailType=detail_type, fileId=file_id)
+        return {"ignored": True, "reason": "non-api-transfer"}
 
     for _attempt in range(MAX_OPTIMISTIC_LOCK_RETRIES):
         item = _table().get_item(

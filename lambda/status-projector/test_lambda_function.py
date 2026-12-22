@@ -340,15 +340,51 @@ class StatusProjectorTests(unittest.TestCase):
         )
         self.assertEqual("2026-12-21T14:06:00Z", self.table.items[self.ticket]["milestones"]["completedAt"])
 
-    def test_fresh_unresolved_file_id_raises_for_retry_while_aged_is_ignored(self):
-        fresh_time = datetime.now(timezone.utc).isoformat()
+    def test_unresolved_file_id_raises_while_recorded_non_api_is_ignored(self):
         with self.assertRaisesRegex(RuntimeError, "not yet projected"):
-            self._run(_event("FileStagedForScanning.v1", {"fileId": "missing-file"}, fresh_time))
+            self._run(_event("FileStagedForScanning.v1", {"fileId": "missing-file"}, "2020-01-01T00:00:00Z"))
 
-        aged_result = self._run(
-            _event("FileStagedForScanning.v1", {"fileId": "missing-file"}, "2020-01-01T00:00:00Z")
+        non_api_file_id = "non-api-file-1"
+        self.assertEqual(
+            {"ignored": True, "reason": "non-api-transfer"},
+            self._run(
+                _event(
+                    "FileReceived.v1",
+                    {
+                        "fileId": non_api_file_id,
+                        "object": {"bucket": "incoming", "key": "sftp/a.csv", "versionId": "v1", "sizeBytes": 10},
+                        "provenance": {"ingressMethod": "s3"},
+                    },
+                )
+            ),
         )
-        self.assertEqual({"ignored": True, "reason": "unknown-file-id"}, aged_result)
+        downstream = self._run(_event("FileStagedForScanning.v1", {"fileId": non_api_file_id}))
+        self.assertEqual({"ignored": True, "reason": "non-api-transfer"}, downstream)
+
+    def test_does_not_rebind_transfer_ticket_to_different_file_id(self):
+        self._run(
+            _event(
+                "FileReceived.v1",
+                {
+                    "fileId": self.file_id,
+                    "object": {"bucket": "incoming", "key": "products-poc/uploads/a.csv", "versionId": "v1", "sizeBytes": 100},
+                    "provenance": {"ingressMethod": "api", "transferTicket": self.ticket, "clientId": "products-poc"},
+                },
+            )
+        )
+        second_result = self._run(
+            _event(
+                "FileReceived.v1",
+                {
+                    "fileId": "different-file-id",
+                    "object": {"bucket": "incoming", "key": "products-poc/uploads/a.csv", "versionId": "v2", "sizeBytes": 200},
+                    "provenance": {"ingressMethod": "api", "transferTicket": self.ticket, "clientId": "products-poc"},
+                },
+            )
+        )
+        self.assertEqual({"ignored": True, "reason": "ticket-already-bound"}, second_result)
+        self.assertEqual(self.file_id, self.table.items[self.ticket]["file_id"])
+        self.assertEqual(100, self.table.items[self.ticket]["actual_size_bytes"])
 
     def test_optimistic_lock_retries_on_conditional_check_failure(self):
         self.table.fail_next_put_with_conflict = True
