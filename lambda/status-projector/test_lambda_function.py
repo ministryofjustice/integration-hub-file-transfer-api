@@ -38,7 +38,7 @@ class FakeStatusTable:
         self.items = items or {}
         self.fail_next_put_with_conflict = False
 
-    def get_item(self, Key):
+    def get_item(self, Key, **_kwargs):
         item = self.items.get(Key["transfer_ticket"])
         return {"Item": dict(item)} if item is not None else {}
 

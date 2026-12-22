@@ -158,7 +158,10 @@ def _handle_file_received(event, data, metadata):
     for _attempt in range(MAX_OPTIMISTIC_LOCK_RETRIES):
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat()
-        existing = _table().get_item(Key={"transfer_ticket": transfer_ticket}).get("Item")
+        existing = _table().get_item(
+            Key={"transfer_ticket": transfer_ticket},
+            ConsistentRead=True,
+        ).get("Item")
         previous_exists = existing is not None
         previous_version = existing.get("version") if existing else None
 
@@ -318,9 +321,14 @@ def lambda_handler(event, _context):
         return {"ignored": True, "reason": "unknown-file-id"}
 
     for _attempt in range(MAX_OPTIMISTIC_LOCK_RETRIES):
-        item = _table().get_item(Key={"transfer_ticket": transfer_ticket}).get("Item")
+        item = _table().get_item(
+            Key={"transfer_ticket": transfer_ticket},
+            ConsistentRead=True,
+        ).get("Item")
         if not item:
-            return {"ignored": True, "reason": "missing-status-item"}
+            raise RuntimeError(
+                f"Transfer status item '{transfer_ticket}' not found after GSI lookup ({detail_type})"
+            )
 
         previous_version = item.get("version")
         updated = _apply_downstream_event(dict(item), detail_type, event_time, data)
