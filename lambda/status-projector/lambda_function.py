@@ -184,6 +184,7 @@ def _handle_file_received(event, data, metadata):
                     existingFileId=existing_file_id,
                     ignoredFileId=file_id,
                 )
+                _record_non_api_file(file_id)
                 return {"ignored": True, "reason": "ticket-already-bound"}
             item = dict(existing)
         else:
