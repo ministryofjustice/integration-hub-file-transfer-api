@@ -519,10 +519,32 @@ class TransferStatusPersistenceTests(unittest.TestCase):
             )
 
         self.assertEqual(200, comp_resp["statusCode"])
+        comp_body = json.loads(comp_resp["body"])
+        self.assertEqual({"eTag": '"etag-1"'}, comp_body["result"])
         self.assertEqual(200, abort_resp["statusCode"])
         self.assertEqual([], self.fake_s3.complete_calls)
         self.assertEqual([], self.fake_s3.abort_calls)
         self.assertEqual(2, len(self.status_updates))
+
+    def test_single_put_persists_normalised_integer_size_bytes(self):
+        with (
+            patch.object(handler, "DYNAMODB", self.fake_dynamo),
+            patch.object(handler, "S3_CLIENT", self.fake_s3),
+            patch.object(handler, "TRANSFER_STATUS_TABLE", "transfer-status"),
+        ):
+            response = handler.lambda_handler(
+                self._event(
+                    "POST /transfer-tickets",
+                    {"clientId": "products-poc", "fileName": "report.csv", "sizeBytes": "4096"},
+                ),
+                None,
+            )
+
+        self.assertEqual(200, response["statusCode"])
+        ticket = json.loads(response["body"])["transferTicket"]
+        declared = self.status_table.items[ticket]["declared_size_bytes"]
+        self.assertIs(type(declared), int)
+        self.assertEqual(4096, declared)
 
 
 if __name__ == "__main__":

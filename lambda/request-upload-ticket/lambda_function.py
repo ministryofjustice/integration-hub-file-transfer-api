@@ -385,7 +385,7 @@ def _record_multipart_upload_aborted(transfer_ticket):
             raise
 
 
-def _generate_single_upload(record, request, expiry_seconds):
+def _generate_single_upload(record, request, expiry_seconds, size_bytes):
     file_name = request["fileName"]
     client_id = request["clientId"]
     transfer_ticket = str(uuid.uuid4())
@@ -398,7 +398,7 @@ def _generate_single_upload(record, request, expiry_seconds):
         "Key": object_key,
         "Metadata": {
             "client-id": client_id,
-            "declared-size-bytes": str(request["sizeBytes"]),
+            "declared-size-bytes": str(size_bytes),
             "original-file-name": Path(file_name).name,
             "transfer-ticket": transfer_ticket,
         },
@@ -409,7 +409,7 @@ def _generate_single_upload(record, request, expiry_seconds):
         "x-amz-server-side-encryption": "aws:kms",
         "x-amz-server-side-encryption-aws-kms-key-id": UPLOAD_BUCKET_KMS_KEY_ARN,
         "x-amz-meta-client-id": client_id,
-        "x-amz-meta-declared-size-bytes": str(request["sizeBytes"]),
+        "x-amz-meta-declared-size-bytes": str(size_bytes),
         "x-amz-meta-original-file-name": Path(file_name).name,
         "x-amz-meta-transfer-ticket": transfer_ticket,
     }
@@ -433,7 +433,7 @@ def _generate_single_upload(record, request, expiry_seconds):
         transfer_ticket=transfer_ticket,
         client_id=client_id,
         file_name=file_name,
-        size_bytes=request["sizeBytes"],
+        size_bytes=int(size_bytes),
         upload_mode="single_put",
         expiry_seconds=expiry_seconds,
     )
@@ -574,7 +574,7 @@ def _generate_multipart_upload(record, request, principal, expiry_seconds, size_
         transfer_ticket=transfer_ticket,
         client_id=request["clientId"],
         file_name=request["fileName"],
-        size_bytes=request["sizeBytes"],
+        size_bytes=int(size_bytes),
         upload_mode="multipart",
         expiry_seconds=MULTIPART_SESSION_TTL_SECONDS,
     )
@@ -733,7 +733,12 @@ def _handle_create_transfer_ticket(event):
             size_bytes=size_bytes,
         )
 
-    return _generate_single_upload(record=record, request=request, expiry_seconds=expiry_seconds)
+    return _generate_single_upload(
+        record=record,
+        request=request,
+        expiry_seconds=expiry_seconds,
+        size_bytes=size_bytes,
+    )
 
 
 def _handle_presign_parts(event):
@@ -796,6 +801,9 @@ def _handle_complete_multipart(event):
 
     if session.get("status") == "completed":
         _record_multipart_upload_completed(transfer_ticket)
+        result = {}
+        if session.get("completed_etag"):
+            result["eTag"] = session["completed_etag"]
         return _response(
             200,
             {
@@ -806,11 +814,7 @@ def _handle_complete_multipart(event):
                     "bucket": session["bucket"],
                     "key": session["object_key"],
                 },
-                "result": {
-                    "eTag": session.get("completed_etag"),
-                    "location": None,
-                    "partCount": None,
-                },
+                "result": result,
             },
         )
 
@@ -867,7 +871,6 @@ def _handle_complete_multipart(event):
         return _response(status, {"message": message, "code": code})
 
 
-    _record_multipart_upload_completed(transfer_ticket)
     _update_multipart_session(
         transfer_ticket,
         "completed",
@@ -876,6 +879,7 @@ def _handle_complete_multipart(event):
             "completed_etag": complete_response.get("ETag", ""),
         },
     )
+    _record_multipart_upload_completed(transfer_ticket)
 
     return _response(
         200,
@@ -926,12 +930,12 @@ def _handle_abort_multipart(event):
         UploadId=session["upload_id"],
     )
 
-    _record_multipart_upload_aborted(transfer_ticket)
     _update_multipart_session(
         transfer_ticket,
         "aborted",
         {"aborted_at": datetime.now(timezone.utc).isoformat()},
     )
+    _record_multipart_upload_aborted(transfer_ticket)
 
     return _response(
         200,
