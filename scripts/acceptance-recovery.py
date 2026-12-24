@@ -132,6 +132,10 @@ class Recovery:
         status, _, _ = self.api(f'/transfer-tickets/{aborted}', method='DELETE')
         if self.report.check('abort-partially-uploaded-session', status, 200):
             self.active.discard(aborted)
+        status, body, _ = self.api(f'/transfer-tickets/{aborted}', method='GET')
+        self.report.check('status-after-abort/http', status, 200)
+        aborted_status = json.loads(body).get('status') if status == 200 and body else None
+        self.report.check('status-after-abort/state', aborted_status, 'UPLOAD_ABORTED')
         for action, payload, method, expected_status in [
             ('parts', {'partNumbers': [1]}, 'POST', 409),
             ('complete', {'parts': parts}, 'POST', 409),

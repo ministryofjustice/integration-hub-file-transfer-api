@@ -21,16 +21,19 @@ class SmokeTests(unittest.TestCase):
         responses = [(200, b'{"value":"private-assertion"}'),
                      (200, b'{"access_token":"private-token"}'),
                      (401, b''), (basic_status, b''), (401, b''), (400, b''),
-                     (201, json.dumps(ticket).encode()), (200, b'')]
+                     (201, json.dumps(ticket).encode()),
+                     (200, b'{"status":"UPLOAD_PENDING"}'),
+                     (200, b''),
+                     (200, b'{"status":"RECEIVED"}')]
         if upload_only:
-            responses = responses[:2] + responses[-2:]
+            responses = responses[:2] + responses[-4:]
         environment = {'UPLOAD_ONLY': 'true' if upload_only else 'false','ENTRA_TENANT_ID': '00000000-0000-0000-0000-000000000001',
                        'ENTRA_CONSUMER_CLIENT_ID': '00000000-0000-0000-0000-000000000002',
                        'ENTRA_API_CLIENT_ID': '00000000-0000-0000-0000-000000000003',
                        'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://example.test/token?x=1',
                        'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'github-secret'}
         output = io.StringIO()
-        with patch.dict(os.environ, environment), patch.object(smoke, 'request', side_effect=responses) as request, contextlib.redirect_stdout(output):
+        with patch.dict(os.environ, environment), patch.object(smoke, 'request', side_effect=responses) as request, patch.object(smoke.time, 'sleep'), contextlib.redirect_stdout(output):
             smoke.main()
         return request.call_args_list, output.getvalue()
 
@@ -40,22 +43,26 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(form['scope'], ['api://00000000-0000-0000-0000-000000000001/integration-hub-file-transfer-api/.default'])
         self.assertEqual(form['client_id'], ['00000000-0000-0000-0000-000000000002'])
         self.assertEqual(form['client_assertion'], ['private-assertion'])
-        self.assertEqual(calls[-1].args[3], {'Content-Type': 'text/plain'})
-        self.assertNotIn('Authorization', calls[-1].args[3])
+        self.assertEqual(calls[-2].args[3], {'Content-Type': 'text/plain'})
+        self.assertNotIn('Authorization', calls[-2].args[3])
+        self.assertEqual(calls[-1].args[1], 'GET')
+        self.assertIn('status progressed to RECEIVED', output)
         for secret in ('private-assertion', 'private-token', 'private-signature', 'github-secret'):
             self.assertNotIn(secret, output)
 
     def test_upload_only_uses_jwt_and_performs_real_put(self):
         calls, output = self.run_smoke('https://integration-hub-file-transfer-development-incoming.s3.eu-west-2.amazonaws.com/test', upload_only=True)
-        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(calls), 6)
         self.assertEqual(calls[2].args[3]['Authorization'], 'Bearer private-token')
-        self.assertEqual(calls[3].args[1], 'PUT')
+        self.assertEqual(calls[3].args[1], 'GET')
+        self.assertEqual(calls[4].args[1], 'PUT')
+        self.assertEqual(calls[5].args[1], 'GET')
         self.assertNotIn('Basic authentication', output)
         self.assertNotIn('private-token', output)
 
     def test_basic_403_continues_to_upload(self):
         calls, _ = self.run_smoke('https://integration-hub-file-transfer-development-incoming.s3.eu-west-2.amazonaws.com/test', basic_status=403)
-        self.assertEqual(len(calls), 8)
+        self.assertEqual(len(calls), 10)
 
     def test_basic_success_is_failure(self):
         with self.assertRaises(RuntimeError):

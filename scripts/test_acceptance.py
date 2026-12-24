@@ -83,6 +83,8 @@ class AcceptanceTests(unittest.TestCase):
                 if route.endswith('/parts'):
                     if ticket=='ticket-1' and method=='POST':return 409,b'',{}
                     return 200,json.dumps({'parts':[{'partNumber':payload['partNumbers'][0]}]}).encode(),{}
+                if method=='GET':
+                    return 200,json.dumps({'status':'UPLOAD_ABORTED'}).encode(),{}
                 if method=='DELETE':
                     complete_count['abort']=complete_count.get('abort',0)+1
                     return 200,b'',{}

@@ -28,6 +28,7 @@ def tamper(value):
 def run(valid, report):
     ticket = str(uuid.uuid4())
     routes = [('POST', '/transfer-tickets', 400),
+              ('GET', f'/transfer-tickets/{ticket}', 404),
               ('POST', f'/transfer-tickets/{ticket}/parts', 404),
               ('POST', f'/transfer-tickets/{ticket}/complete', 404),
               ('DELETE', f'/transfer-tickets/{ticket}', 404)]
