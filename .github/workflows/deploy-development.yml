@@ -32,6 +32,8 @@ jobs:
           python -m pip install --require-hashes -r lambda/request-docs/requirements.txt
           python -m unittest discover -s lambda/request-upload-ticket
           python -m unittest discover -s lambda/request-authorizer
+          python -m unittest discover -s lambda/get-transfer-status
+          python -m unittest discover -s lambda/status-projector
           python -m unittest discover -s lambda/request-docs
 
       - name: Configure AWS Credentials
@@ -45,6 +47,8 @@ jobs:
           mkdir -p build
           zip -q -j build/request-upload-ticket.zip lambda/request-upload-ticket/lambda_function.py
           zip -q -j build/request-authorizer.zip lambda/request-authorizer/lambda_function.py
+          zip -q -j build/get-transfer-status.zip lambda/get-transfer-status/lambda_function.py
+          zip -q -j build/status-projector.zip lambda/status-projector/lambda_function.py
           python -m pip install --target build/request-docs --only-binary=:all: --no-compile \
             --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 \
             --require-hashes -r lambda/request-docs/requirements.txt
@@ -74,3 +78,19 @@ jobs:
             --zip-file fileb://build/request-docs.zip
           aws lambda wait function-updated-v2 \
             --function-name integration-hub-api-file-transfer-api-docs
+
+      - name: Deploy Transfer Status Lambda
+        run: |
+          aws lambda update-function-code \
+            --function-name integration-hub-api-file-transfer-api-transfer-status \
+            --zip-file fileb://build/get-transfer-status.zip
+          aws lambda wait function-updated-v2 \
+            --function-name integration-hub-api-file-transfer-api-transfer-status
+
+      - name: Deploy Status Projector Lambda
+        run: |
+          aws lambda update-function-code \
+            --function-name integration-hub-api-file-transfer-api-status-projector \
+            --zip-file fileb://build/status-projector.zip
+          aws lambda wait function-updated-v2 \
+            --function-name integration-hub-api-file-transfer-api-status-projector
