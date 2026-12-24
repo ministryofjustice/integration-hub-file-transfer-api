@@ -386,6 +386,51 @@ class StatusProjectorTests(unittest.TestCase):
         self.assertEqual(self.file_id, self.table.items[self.ticket]["file_id"])
         self.assertEqual(100, self.table.items[self.ticket]["actual_size_bytes"])
 
+    def test_pickup_patterns_transition_to_ready_for_pickup(self):
+        for label, req_action, comp_def in (
+            ("pull-from-presigned-url", None, "pull-from-presigned-url"),
+            ("hosted-pickup", {"name": "push-to-s3-with-hosted-pickup"}, "arn:aws:secretsmanager:eu-west-2:123456789012:secret:dispatch"),
+        ):
+            with self.subTest(pattern=label):
+                self.setUp()
+                self._run(
+                    _event(
+                        "FileReceived.v1",
+                        {
+                            "fileId": self.file_id,
+                            "object": {"bucket": "incoming", "key": "products-poc/uploads/a.csv", "versionId": "v1", "sizeBytes": 100},
+                            "provenance": {"ingressMethod": "api", "transferTicket": self.ticket, "clientId": "products-poc"},
+                        },
+                    )
+                )
+                req_data = {
+                    "fileId": self.file_id,
+                    "actionExecutionId": "exec-pickup",
+                    "requestedAt": "2026-12-21T14:04:00Z",
+                    "notifications": ["slack"] if req_action is None else [],
+                }
+                if req_action is not None:
+                    req_data["action"] = req_action
+                self._run(_event("FileActionExecutionRequested.v1", req_data))
+                self.assertEqual("DELIVERY_IN_PROGRESS", self.table.items[self.ticket]["status"])
+
+                self._run(
+                    _event(
+                        "FileActionExecutionCompleted.v1",
+                        {
+                            "fileId": self.file_id,
+                            "actionExecutionId": "exec-pickup",
+                            "actionDefinitionId": comp_def,
+                            "status": "succeeded",
+                            "completedAt": "2026-12-21T14:05:00Z",
+                        },
+                    )
+                )
+                item = self.table.items[self.ticket]
+                self.assertEqual("READY_FOR_PICKUP", item["status"])
+                self.assertEqual("2026-12-21T14:05:00Z", item["milestones"]["readyForPickupAt"])
+                self.assertNotIn("completedAt", item["milestones"])
+
     def test_optimistic_lock_retries_on_conditional_check_failure(self):
         self.table.fail_next_put_with_conflict = True
         result = self._run(

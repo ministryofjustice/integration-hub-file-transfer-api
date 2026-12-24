@@ -486,6 +486,7 @@ components:
             - QUARANTINED
             - INVESTIGATION_REQUIRED
             - DELIVERY_IN_PROGRESS
+            - READY_FOR_PICKUP
             - DELIVERED
             - DELIVERY_FAILED
             - MANUAL_INTERVENTION_REQUIRED

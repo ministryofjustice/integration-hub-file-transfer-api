@@ -32,12 +32,19 @@ STATUS_RANKS = {
     "SCANNING": 30,
     "CLEAN": 40,
     "DELIVERY_IN_PROGRESS": 50,
+    "READY_FOR_PICKUP": 65,
     "DELIVERED": 70,
     "DELIVERY_FAILED": 80,
     "INVESTIGATION_REQUIRED": 85,
     "UPLOAD_ABORTED": 90,
     "QUARANTINED": 90,
     "MANUAL_INTERVENTION_REQUIRED": 95,
+}
+
+PICKUP_ACTION_NAMES = {
+    "push-to-s3-with-hosted-pickup",
+    "pull-from-presigned-url",
+    "notification",
 }
 
 LOGGER = logging.getLogger()
@@ -86,16 +93,24 @@ def _recompute_delivery_status(item, milestones, actions):
             },
         )
     elif all(status == "succeeded" for status in statuses):
-        _advance_status(item, "DELIVERED")
+        all_pickup = all(entry.get("actionName") in PICKUP_ACTION_NAMES for entry in actions.values())
         completed_times = [entry["completedAt"] for entry in actions.values() if entry.get("completedAt")]
-        if completed_times:
-            milestones["completedAt"] = max(completed_times, key=_parse_iso)
+        latest_completed = max(completed_times, key=_parse_iso) if completed_times else None
+        if all_pickup:
+            _advance_status(item, "READY_FOR_PICKUP")
+            if latest_completed:
+                milestones["readyForPickupAt"] = latest_completed
+        else:
+            _advance_status(item, "DELIVERED")
+            if latest_completed:
+                milestones["completedAt"] = latest_completed
     else:
         # An additional action was requested after an earlier action already succeeded;
         # keep status as DELIVERY_IN_PROGRESS until all observed actions finish.
         item["status"] = "DELIVERY_IN_PROGRESS"
         item["status_rank"] = STATUS_RANKS["DELIVERY_IN_PROGRESS"]
         milestones.pop("completedAt", None)
+        milestones.pop("readyForPickupAt", None)
 
 
 def _table():
