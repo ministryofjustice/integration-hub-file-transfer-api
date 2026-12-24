@@ -83,6 +83,15 @@ def acquire_token():
     return json.loads(body)['access_token']
 
 
+PROGRESSED_STATUSES = {
+    'RECEIVED',
+    'SCANNING',
+    'CLEAN',
+    'DELIVERY_IN_PROGRESS',
+    'DELIVERED',
+}
+
+
 def poll_transfer_status(endpoint, transfer_ticket, headers, attempts=12, interval_seconds=5):
     url = f'{endpoint}/transfer-tickets/{transfer_ticket}'
     last_status = None
@@ -91,8 +100,10 @@ def poll_transfer_status(endpoint, transfer_ticket, headers, attempts=12, interv
         require(http_status, 200, f'Query transfer status (attempt {attempt + 1})')
         last_status = json.loads(body).get('status')
         print(f'Transfer status: {last_status}')
-        if last_status not in (None, 'UPLOAD_PENDING'):
+        if last_status in PROGRESSED_STATUSES:
             return last_status
+        if last_status != 'UPLOAD_PENDING':
+            raise RuntimeError(f'Transfer entered unexpected status: {last_status}')
         if attempt + 1 < attempts:
             time.sleep(interval_seconds)
     raise RuntimeError(f'Transfer status did not advance beyond {last_status}')

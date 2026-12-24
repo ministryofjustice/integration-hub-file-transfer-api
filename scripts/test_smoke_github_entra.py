@@ -87,6 +87,14 @@ class SmokeTests(unittest.TestCase):
     def test_http_redirects_are_not_followed(self):
         self.assertIsNone(smoke.NoRedirect().redirect_request(None, None, 302, '', {}, 'https://example.test'))
 
+    def test_poll_transfer_status_rejects_expired_and_aborted(self):
+        for bad_status in ('UPLOAD_EXPIRED', 'UPLOAD_ABORTED'):
+            with self.subTest(status=bad_status), patch.object(
+                smoke, 'request', return_value=(200, json.dumps({'status': bad_status}).encode())
+            ), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, 'unexpected status'):
+                    smoke.poll_transfer_status('https://example.test', 'ticket-1', {}, attempts=1, interval_seconds=0)
+
 
 if __name__ == '__main__':
     unittest.main()

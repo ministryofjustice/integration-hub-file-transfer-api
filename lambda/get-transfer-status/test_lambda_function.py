@@ -24,7 +24,7 @@ class FakeTable:
     def __init__(self, items=None):
         self.items = items or {}
 
-    def get_item(self, Key):
+    def get_item(self, Key, **_kwargs):
         item = self.items.get(Key["transfer_ticket"])
         return {"Item": item} if item is not None else {}
 

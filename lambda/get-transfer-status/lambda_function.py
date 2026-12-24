@@ -140,7 +140,8 @@ def lambda_handler(event, _context):
         return _response(400, {"message": "transferTicket path parameter is required"})
 
     item = DYNAMODB.Table(TRANSFER_STATUS_TABLE).get_item(
-        Key={"transfer_ticket": transfer_ticket}
+        Key={"transfer_ticket": transfer_ticket},
+        ConsistentRead=True,
     ).get("Item")
 
     if not item or item.get("non_api"):
