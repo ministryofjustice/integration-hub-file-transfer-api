@@ -489,7 +489,6 @@ components:
             - READY_FOR_PICKUP
             - DELIVERED
             - DELIVERY_FAILED
-            - MANUAL_INTERVENTION_REQUIRED
         createdAt:
           type: string
           format: date-time

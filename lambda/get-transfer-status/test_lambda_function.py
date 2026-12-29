@@ -74,6 +74,7 @@ class GetTransferStatusTests(unittest.TestCase):
                     "status": "DELIVERED",
                     "status_rank": Decimal("70"),
                     "file_id": "internal-file-id",
+                    "manual_intervention": {"required": True, "reasonCode": "ACTION_FAILED"},
                     "created_at": "2026-12-21T14:00:00Z",
                     "updated_at": "2026-12-21T14:05:00Z",
                     "milestones": {"receivedAt": "2026-12-21T14:01:00Z", "completedAt": "2026-12-21T14:05:00Z"},
@@ -115,6 +116,7 @@ class GetTransferStatusTests(unittest.TestCase):
         self.assertEqual(1, len(body["deliveries"]))
         self.assertNotIn("file_id", body)
         self.assertNotIn("status_rank", body)
+        self.assertNotIn("manual_intervention", body)
 
     def test_accepts_dedicated_status_role(self):
         with patch.object(handler, "DYNAMODB", self.dynamo):

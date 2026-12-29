@@ -23,7 +23,6 @@ TERMINAL_NON_DELIVERY_STATUSES = {
     "QUARANTINED",
     "INVESTIGATION_REQUIRED",
     "UPLOAD_ABORTED",
-    "MANUAL_INTERVENTION_REQUIRED",
 }
 
 STATUS_RANKS = {
@@ -38,7 +37,6 @@ STATUS_RANKS = {
     "INVESTIGATION_REQUIRED": 85,
     "UPLOAD_ABORTED": 90,
     "QUARANTINED": 90,
-    "MANUAL_INTERVENTION_REQUIRED": 95,
 }
 
 PICKUP_ACTION_NAMES = {
@@ -318,12 +316,32 @@ def _apply_downstream_event(item, detail_type, event_time, data):
 
     elif detail_type == "FileManualInterventionRequired.v1":
         required_at = data.get("requiredAt") or event_time
-        milestones["manualInterventionRequiredAt"] = required_at
-        _advance_status(item, "MANUAL_INTERVENTION_REQUIRED")
-        item["failure"] = {
-            "code": data.get("reasonCode", "PROCESSING_ERROR"),
-            "summary": "Automated processing halted; manual intervention is required.",
+        reason_code = data.get("reasonCode", "PROCESSING_ERROR")
+        item["manual_intervention"] = {
+            "required": True,
+            "reasonCode": reason_code,
+            "requiredAt": required_at,
         }
+        # Keep manual intervention internal; only derive a public failure status if the
+        # triggering routing/delivery event has not been projected yet.
+        if reason_code == "ACTION_FAILED":
+            _advance_status(item, "DELIVERY_FAILED")
+            item.setdefault(
+                "failure",
+                {
+                    "code": "DELIVERY_FAILED",
+                    "summary": "One or more downstream delivery actions failed.",
+                },
+            )
+        elif reason_code in ("INVESTIGATION_REQUIRED", "UNSUPPORTED_SCAN_RESULT"):
+            _advance_status(item, "INVESTIGATION_REQUIRED")
+            item.setdefault(
+                "failure",
+                {
+                    "code": reason_code,
+                    "summary": "File could not be cleared by malware scanning and requires investigation.",
+                },
+            )
 
     item["milestones"] = milestones
     item["actions"] = actions

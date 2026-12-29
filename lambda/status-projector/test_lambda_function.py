@@ -265,8 +265,51 @@ class StatusProjectorTests(unittest.TestCase):
                 },
             )
         )
-        self.assertEqual("MANUAL_INTERVENTION_REQUIRED", self.table.items[self.ticket]["status"])
-        self.assertEqual("ACTION_FAILED", self.table.items[self.ticket]["failure"]["code"])
+        item = self.table.items[self.ticket]
+        self.assertEqual("DELIVERY_FAILED", item["status"])
+        self.assertEqual("CONNECTION_REFUSED", item["failure"]["code"])
+        self.assertNotIn("manualInterventionRequiredAt", item["milestones"])
+        self.assertEqual(
+            {
+                "required": True,
+                "reasonCode": "ACTION_FAILED",
+                "requiredAt": "2026-12-21T14:06:00Z",
+            },
+            item["manual_intervention"],
+        )
+
+    def test_investigation_status_preserved_when_manual_intervention_recorded(self):
+        self._run(
+            _event(
+                "FileReceived.v1",
+                {
+                    "fileId": self.file_id,
+                    "object": {"bucket": "incoming", "key": "products-poc/uploads/a.csv", "versionId": "v1", "sizeBytes": 100},
+                    "provenance": {"ingressMethod": "api", "transferTicket": self.ticket, "clientId": "products-poc"},
+                },
+            )
+        )
+        self._run(
+            _event(
+                "FileRouted.v1",
+                {"fileId": self.file_id, "route": "investigation", "scanResultStatus": "UNSUPPORTED"},
+            )
+        )
+        self._run(
+            _event(
+                "FileManualInterventionRequired.v1",
+                {
+                    "fileId": self.file_id,
+                    "reasonCode": "INVESTIGATION_REQUIRED",
+                    "description": "Unsupported file type",
+                    "requiredAt": "2026-12-21T14:06:00Z",
+                },
+            )
+        )
+        item = self.table.items[self.ticket]
+        self.assertEqual("INVESTIGATION_REQUIRED", item["status"])
+        self.assertEqual("UNSUPPORTED", item["failure"]["code"])
+        self.assertTrue(item["manual_intervention"]["required"])
 
     def test_late_action_request_reopens_delivery_and_uses_max_completed_at(self):
         self._run(
