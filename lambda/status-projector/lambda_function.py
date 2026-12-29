@@ -93,6 +93,10 @@ def _recompute_delivery_status(item, milestones, actions):
             },
         )
     elif all(status == "succeeded" for status in statuses):
+        item.pop("failure", None)
+        for entry in actions.values():
+            entry.pop("failureCode", None)
+            entry.pop("retryable", None)
         all_pickup = all(entry.get("actionName") in PICKUP_ACTION_NAMES for entry in actions.values())
         completed_times = [entry["completedAt"] for entry in actions.values() if entry.get("completedAt")]
         latest_completed = max(completed_times, key=_parse_iso) if completed_times else None
