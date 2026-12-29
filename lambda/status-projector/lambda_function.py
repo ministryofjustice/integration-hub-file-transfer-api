@@ -337,7 +337,7 @@ def _apply_downstream_event(item, detail_type, event_time, data):
                     "summary": "One or more downstream delivery actions failed.",
                 },
             )
-        elif reason_code in ("INVESTIGATION_REQUIRED", "UNSUPPORTED_SCAN_RESULT"):
+        elif reason_code in ("INVESTIGATION_REQUIRED", "UNSUPPORTED_SCAN_RESULT", "PROCESSING_ERROR"):
             _advance_status(item, "INVESTIGATION_REQUIRED")
             item.setdefault(
                 "failure",
