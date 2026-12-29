@@ -97,11 +97,15 @@ def _recompute_delivery_status(item, milestones, actions):
         completed_times = [entry["completedAt"] for entry in actions.values() if entry.get("completedAt")]
         latest_completed = max(completed_times, key=_parse_iso) if completed_times else None
         if all_pickup:
-            _advance_status(item, "READY_FOR_PICKUP")
+            item["status"] = "READY_FOR_PICKUP"
+            item["status_rank"] = STATUS_RANKS["READY_FOR_PICKUP"]
+            milestones.pop("completedAt", None)
             if latest_completed:
                 milestones["readyForPickupAt"] = latest_completed
         else:
-            _advance_status(item, "DELIVERED")
+            item["status"] = "DELIVERED"
+            item["status_rank"] = STATUS_RANKS["DELIVERED"]
+            milestones.pop("readyForPickupAt", None)
             if latest_completed:
                 milestones["completedAt"] = latest_completed
     else:

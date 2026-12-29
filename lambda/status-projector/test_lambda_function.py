@@ -431,6 +431,51 @@ class StatusProjectorTests(unittest.TestCase):
                 self.assertEqual("2026-12-21T14:05:00Z", item["milestones"]["readyForPickupAt"])
                 self.assertNotIn("completedAt", item["milestones"])
 
+    def test_pickup_completion_before_request_reclassifies_from_delivered_to_ready_for_pickup(self):
+        self._run(
+            _event(
+                "FileReceived.v1",
+                {
+                    "fileId": self.file_id,
+                    "object": {"bucket": "incoming", "key": "products-poc/uploads/a.csv", "versionId": "v1", "sizeBytes": 100},
+                    "provenance": {"ingressMethod": "api", "transferTicket": self.ticket, "clientId": "products-poc"},
+                },
+            )
+        )
+        # Completion arrives first with secret ARN actionDefinitionId (not yet known to be hosted pickup)
+        self._run(
+            _event(
+                "FileActionExecutionCompleted.v1",
+                {
+                    "fileId": self.file_id,
+                    "actionExecutionId": "exec-pickup",
+                    "actionDefinitionId": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:dispatch",
+                    "status": "succeeded",
+                    "completedAt": "2026-12-21T14:05:00Z",
+                },
+            )
+        )
+        self.assertEqual("DELIVERED", self.table.items[self.ticket]["status"])
+        self.assertEqual("2026-12-21T14:05:00Z", self.table.items[self.ticket]["milestones"]["completedAt"])
+
+        # Request arrives later and identifies the action as hosted pickup -> reclassify and clear completedAt
+        self._run(
+            _event(
+                "FileActionExecutionRequested.v1",
+                {
+                    "fileId": self.file_id,
+                    "actionExecutionId": "exec-pickup",
+                    "action": {"name": "push-to-s3-with-hosted-pickup"},
+                    "requestedAt": "2026-12-21T14:04:00Z",
+                    "notifications": [],
+                },
+            )
+        )
+        item = self.table.items[self.ticket]
+        self.assertEqual("READY_FOR_PICKUP", item["status"])
+        self.assertEqual("2026-12-21T14:05:00Z", item["milestones"]["readyForPickupAt"])
+        self.assertNotIn("completedAt", item["milestones"])
+
     def test_optimistic_lock_retries_on_conditional_check_failure(self):
         self.table.fail_next_put_with_conflict = True
         result = self._run(
