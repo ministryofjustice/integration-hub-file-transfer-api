@@ -125,18 +125,25 @@ class Recovery:
             raise RuntimeError('Completion failed; inspect before retrying')
         self.active.discard(transfer)
         status, _, _ = self.api(f'/transfer-tickets/{transfer}/complete', {'parts': parts})
-        self.report.check('repeat-completion-is-conflict', status, 409)
+        self.report.check('repeat-completion-is-idempotent', status, 200)
         aborted, _ = self.create()
-        # Leave one uploaded part, then cancel and verify every follow-up is rejected.
+        # Leave one uploaded part, then cancel and verify incompatible follow-ups conflict while repeat abort is idempotent.
         self.upload(self.presign(aborted, 1), 0, min(chunk, size))
         status, _, _ = self.api(f'/transfer-tickets/{aborted}', method='DELETE')
         if self.report.check('abort-partially-uploaded-session', status, 200):
             self.active.discard(aborted)
-        for action, payload, method in [('parts', {'partNumbers': [1]}, 'POST'),
-                                        ('complete', {'parts': parts}, 'POST'), ('', None, 'DELETE')]:
+        status, body, _ = self.api(f'/transfer-tickets/{aborted}', method='GET')
+        self.report.check('status-after-abort/http', status, 200)
+        aborted_status = json.loads(body).get('status') if status == 200 and body else None
+        self.report.check('status-after-abort/state', aborted_status, 'UPLOAD_ABORTED')
+        for action, payload, method, expected_status in [
+            ('parts', {'partNumbers': [1]}, 'POST', 409),
+            ('complete', {'parts': parts}, 'POST', 409),
+            ('', None, 'DELETE', 200),
+        ]:
             path = f'/transfer-tickets/{aborted}' + ('/' + action if action else '')
             status, _, _ = self.api(path, payload, method)
-            self.report.check('after-abort/' + (action or 'abort-again'), status, 409)
+            self.report.check('after-abort/' + (action or 'abort-again'), status, expected_status)
         if expired_url:
             expired, details = self.create(expiry=3)
             old = details['initialParts'][0]

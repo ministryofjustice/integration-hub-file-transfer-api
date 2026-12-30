@@ -5,6 +5,7 @@ This small smoke test does not replace the full OAuth2 negative-test suite.
 """
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -82,6 +83,33 @@ def acquire_token():
     return json.loads(body)['access_token']
 
 
+PROGRESSED_STATUSES = {
+    'RECEIVED',
+    'SCANNING',
+    'CLEAN',
+    'DELIVERY_IN_PROGRESS',
+    'READY_FOR_PICKUP',
+    'DELIVERED',
+}
+
+
+def poll_transfer_status(endpoint, transfer_ticket, headers, attempts=12, interval_seconds=5):
+    url = f'{endpoint}/transfer-tickets/{transfer_ticket}'
+    last_status = None
+    for attempt in range(attempts):
+        http_status, body = request(url, 'GET', headers=headers)
+        require(http_status, 200, f'Query transfer status (attempt {attempt + 1})')
+        last_status = json.loads(body).get('status')
+        print(f'Transfer status: {last_status}')
+        if last_status in PROGRESSED_STATUSES:
+            return last_status
+        if last_status != 'UPLOAD_PENDING':
+            raise RuntimeError(f'Transfer entered unexpected status: {last_status}')
+        if attempt + 1 < attempts:
+            time.sleep(interval_seconds)
+    raise RuntimeError(f'Transfer status did not advance beyond {last_status}')
+
+
 def main():
     endpoint = 'https://api.development.file-transfer.service.justice.gov.uk'
     token = acquire_token()
@@ -108,6 +136,13 @@ def main():
     if status not in (200, 201):
         require(status, 201, 'Create upload ticket')
     ticket = json.loads(body)
+    transfer_ticket = str(uuid.UUID(ticket['transferTicket']))
+    status_headers = {'Authorization': 'Bearer ' + token}
+    pre_status_code, pre_status_body = request(
+        f'{endpoint}/transfer-tickets/{transfer_ticket}', 'GET', headers=status_headers
+    )
+    require(pre_status_code, 200, 'Initial transfer status')
+    require(json.loads(pre_status_body).get('status'), 'UPLOAD_PENDING', 'Initial transfer state')
     upload = ticket['upload']
     parsed = urllib.parse.urlsplit(upload['url'])
     if parsed.scheme != 'https' or parsed.hostname != 'integration-hub-file-transfer-development-incoming.s3.eu-west-2.amazonaws.com' or parsed.port not in (None, 443) or parsed.username:
@@ -116,8 +151,9 @@ def main():
         raise RuntimeError('Unexpected upload method')
     status, _ = request(upload['url'], 'PUT', payload, upload['headers'])
     require(status, 200, 'S3 upload')
-    print('Transfer ticket: ' + str(uuid.UUID(ticket['transferTicket'])))
-    print('Upload accepted. Scanning, Slack delivery and download require separate verification.')
+    print('Transfer ticket: ' + transfer_ticket)
+    final_status = poll_transfer_status(endpoint, transfer_ticket, status_headers)
+    print(f'Upload accepted and status progressed to {final_status}.')
 
 
 if __name__ == '__main__':
